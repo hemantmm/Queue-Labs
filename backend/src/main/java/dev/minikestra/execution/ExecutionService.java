@@ -212,6 +212,8 @@ public class ExecutionService {
     }
 
     private void rollup(UUID executionId) {
+        executions.lockForUpdate(executionId);
+
         List<TaskStatus> statuses = taskRuns.list(executionId).stream().map(TaskRow::status).toList();
         ExecutionStatus next = ExecutionStateMachine.derive(statuses);
         executions.updateStatus(executionId, next);

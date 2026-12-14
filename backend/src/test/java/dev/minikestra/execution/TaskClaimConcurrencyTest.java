@@ -277,6 +277,61 @@ class TaskClaimConcurrencyTest {
         assertThat(heartbeatAt(reassigned.id())).isAfter(pinned);
     }
 
+    @Test
+    void concurrentTaskCompletionsLeaveExecutionSuccessful() throws Exception {
+        workflows.create("""
+                id: concurrent-rollup
+                tasks:
+                  - id: left
+                    type: log
+                    message: left
+                  - id: right
+                    type: log
+                    message: right
+                """);
+
+        for (int iteration = 0; iteration < 20; iteration++) {
+            ExecutionDetail execution = executions.trigger("concurrent-rollup", Map.of(), TriggerType.MANUAL);
+            ClaimedTask first = executions.claim("worker-a").orElseThrow();
+            ClaimedTask second = executions.claim("worker-b").orElseThrow();
+            assertThat(Set.of(first.taskId(), second.taskId())).containsExactlyInAnyOrder("left", "right");
+
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            CountDownLatch done = new CountDownLatch(2);
+            List<Boolean> results = new CopyOnWriteArrayList<>();
+            List<Throwable> errors = new CopyOnWriteArrayList<>();
+
+            for (ClaimedTask task : List.of(first, second)) {
+                Thread.ofPlatform().start(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        results.add(executions.succeed(task, Map.of("output", task.taskId())));
+                    } catch (Throwable error) {
+                        if (error instanceof InterruptedException) {
+                            Thread.currentThread().interrupt();
+                        }
+                        errors.add(error);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(errors).isEmpty();
+            assertThat(results).containsExactly(true, true);
+
+            ExecutionDetail completed = executions.get(execution.id());
+            assertThat(status(completed, "left")).isEqualTo(TaskStatus.SUCCESS);
+            assertThat(status(completed, "right")).isEqualTo(TaskStatus.SUCCESS);
+            assertThat(completed.status()).isEqualTo(ExecutionStatus.SUCCESS);
+        }
+    }
+
     private Instant heartbeatAt(UUID taskRunId) {
         OffsetDateTime timestamp = jdbc.queryForObject(
                 "SELECT heartbeat_at FROM task_runs WHERE id = ?",

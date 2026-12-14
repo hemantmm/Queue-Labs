@@ -72,6 +72,13 @@ public class ExecutionRepository {
                 limit);
     }
 
+    public void lockForUpdate(UUID id) {
+        jdbc.queryForObject(
+                "SELECT id FROM executions WHERE id = ? FOR UPDATE",
+                UUID.class,
+                id);
+    }
+
     public void updateStatus(UUID id, ExecutionStatus status) {
         boolean terminal = status == ExecutionStatus.SUCCESS || status == ExecutionStatus.FAILED;
         boolean started = status == ExecutionStatus.RUNNING || status == ExecutionStatus.RETRYING || terminal;
