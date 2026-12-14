@@ -38,7 +38,7 @@ public class HeartbeatReporter {
             return;
         }
         Set<UUID> ids = inFlight.snapshot();
-        taskRuns.heartbeat(ids);
+        taskRuns.heartbeat(ids, identity.id());
         workers.upsert(identity.id(), properties.worker().concurrency(), ids.size());
     }
 }

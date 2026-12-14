@@ -216,14 +216,15 @@ public class TaskRunRepository {
         return updated == 1;
     }
 
-    public void heartbeat(Collection<UUID> ids) {
-        if (ids.isEmpty()) {
+    public void heartbeat(Collection<UUID> ids, String workerId) {
+        if (ids.isEmpty() || workerId == null || workerId.isBlank()) {
             return;
         }
         jdbc.update((Connection connection) -> {
             PreparedStatement statement = connection.prepareStatement(
-                    "UPDATE task_runs SET heartbeat_at = now() WHERE status = 'RUNNING' AND id = ANY (?)");
-            statement.setArray(1, connection.createArrayOf("uuid", ids.toArray(UUID[]::new)));
+                    "UPDATE task_runs SET heartbeat_at = now() WHERE status = 'RUNNING' AND worker_id = ? AND id = ANY (?)");
+            statement.setString(1, workerId);
+            statement.setArray(2, connection.createArrayOf("uuid", ids.toArray(UUID[]::new)));
             return statement;
         });
     }

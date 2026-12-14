@@ -2,12 +2,17 @@ package dev.minikestra.execution;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.minikestra.db.TaskRunRepository;
+import dev.minikestra.db.TaskRunRepository.TaskRow;
 import dev.minikestra.domain.ExecutionStatus;
 import dev.minikestra.domain.TaskStatus;
 import dev.minikestra.domain.TriggerType;
 import dev.minikestra.execution.ExecutionViews.ExecutionDetail;
 import dev.minikestra.execution.ExecutionViews.TaskView;
 import dev.minikestra.workflow.WorkflowService;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,6 +48,9 @@ class TaskClaimConcurrencyTest {
 
     @Autowired
     private ExecutionService executions;
+
+    @Autowired
+    private TaskRunRepository taskRuns;
 
     @BeforeEach
     void clean() {
@@ -202,6 +210,79 @@ class TaskClaimConcurrencyTest {
         ClaimedTask second = executions.claim("worker-b").orElseThrow();
         assertThat(second.taskId()).isEqualTo("flaky");
         assertThat(second.attempt()).isEqualTo(2);
+    }
+
+    @Test
+    void heartbeatUpdatesOnlyForOwningWorker() {
+        workflows.create("""
+                id: heartbeat-owner
+                tasks:
+                  - id: work
+                    type: delay
+                    duration: 5s
+                """);
+        executions.trigger("heartbeat-owner", Map.of(), TriggerType.MANUAL);
+        ClaimedTask claimed = executions.claim("worker-a").orElseThrow();
+
+        Instant pinned = Instant.parse("2026-01-01T00:00:00Z");
+        jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
+                pinned.atOffset(ZoneOffset.UTC), claimed.id());
+
+        taskRuns.heartbeat(List.of(claimed.id()), "worker-b");
+        assertThat(heartbeatAt(claimed.id())).isEqualTo(pinned);
+
+        taskRuns.heartbeat(List.of(claimed.id()), "worker-a");
+        assertThat(heartbeatAt(claimed.id())).isAfter(pinned);
+    }
+
+    @Test
+    void staleWorkerCannotRefreshHeartbeatAfterReassignment() {
+        workflows.create("""
+                id: heartbeat-reassigned
+                tasks:
+                  - id: work
+                    type: delay
+                    duration: 5s
+                    retry:
+                      maxAttempts: 2
+                      delay: 0ms
+                      multiplier: 1
+                      maxDelay: 0ms
+                """);
+        executions.trigger("heartbeat-reassigned", Map.of(), TriggerType.MANUAL);
+        ClaimedTask first = executions.claim("worker-a").orElseThrow();
+
+        Instant staleHeartbeat = Instant.now().minusSeconds(60);
+        jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
+                staleHeartbeat.atOffset(ZoneOffset.UTC), first.id());
+
+        Instant cutoff = Instant.now().minusSeconds(15);
+        List<TaskRow> stale = taskRuns.findStale(cutoff);
+        assertThat(stale).extracting(TaskRow::id).containsExactly(first.id());
+        executions.recoverStale(stale.getFirst(), cutoff);
+
+        jdbc.update("UPDATE task_runs SET next_attempt_at = now() WHERE id = ?", first.id());
+        ClaimedTask reassigned = executions.claim("worker-b").orElseThrow();
+        assertThat(reassigned.id()).isEqualTo(first.id());
+        assertThat(reassigned.attempt()).isEqualTo(2);
+
+        Instant pinned = Instant.parse("2026-01-01T00:00:00Z");
+        jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
+                pinned.atOffset(ZoneOffset.UTC), reassigned.id());
+
+        taskRuns.heartbeat(List.of(first.id()), "worker-a");
+        assertThat(heartbeatAt(reassigned.id())).isEqualTo(pinned);
+
+        taskRuns.heartbeat(List.of(reassigned.id()), "worker-b");
+        assertThat(heartbeatAt(reassigned.id())).isAfter(pinned);
+    }
+
+    private Instant heartbeatAt(UUID taskRunId) {
+        OffsetDateTime timestamp = jdbc.queryForObject(
+                "SELECT heartbeat_at FROM task_runs WHERE id = ?",
+                OffsetDateTime.class,
+                taskRunId);
+        return timestamp == null ? null : timestamp.toInstant();
     }
 
     private static TaskStatus status(ExecutionDetail execution, String taskId) {
