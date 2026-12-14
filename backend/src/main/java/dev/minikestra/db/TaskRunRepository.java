@@ -217,15 +217,32 @@ public class TaskRunRepository {
         return updated == 1;
     }
 
-    public void heartbeat(Collection<UUID> ids, String workerId) {
-        if (ids.isEmpty() || workerId == null || workerId.isBlank()) {
+    public record TaskAttempt(UUID id, int attempt) {}
+
+    public void heartbeat(Collection<TaskAttempt> tasks, String workerId) {
+        if (tasks.isEmpty() || workerId == null || workerId.isBlank()) {
             return;
+        }
+        List<TaskAttempt> targets = List.copyOf(tasks);
+        UUID[] ids = new UUID[targets.size()];
+        Integer[] attempts = new Integer[targets.size()];
+        for (int i = 0; i < targets.size(); i++) {
+            TaskAttempt target = targets.get(i);
+            ids[i] = target.id();
+            attempts[i] = target.attempt();
         }
         jdbc.update((Connection connection) -> {
             PreparedStatement statement = connection.prepareStatement(
-                    "UPDATE task_runs SET heartbeat_at = now() WHERE status = 'RUNNING' AND worker_id = ? AND id = ANY (?)");
+                    """
+                    UPDATE task_runs
+                    SET heartbeat_at = now()
+                    WHERE status = 'RUNNING'
+                      AND worker_id = ?
+                      AND (id, attempt) IN (SELECT * FROM unnest(?, ?))
+                    """);
             statement.setString(1, workerId);
-            statement.setArray(2, connection.createArrayOf("uuid", ids.toArray(UUID[]::new)));
+            statement.setArray(2, connection.createArrayOf("uuid", ids));
+            statement.setArray(3, connection.createArrayOf("int4", attempts));
             return statement;
         });
     }

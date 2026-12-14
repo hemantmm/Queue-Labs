@@ -3,6 +3,7 @@ package dev.minikestra.execution;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.minikestra.db.TaskRunRepository;
+import dev.minikestra.db.TaskRunRepository.TaskAttempt;
 import dev.minikestra.db.TaskRunRepository.TaskRow;
 import dev.minikestra.domain.ExecutionStatus;
 import dev.minikestra.domain.TaskStatus;
@@ -228,10 +229,10 @@ class TaskClaimConcurrencyTest {
         jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
                 pinned.atOffset(ZoneOffset.UTC), claimed.id());
 
-        taskRuns.heartbeat(List.of(claimed.id()), "worker-b");
+        taskRuns.heartbeat(List.of(new TaskAttempt(claimed.id(), claimed.attempt())), "worker-b");
         assertThat(heartbeatAt(claimed.id())).isEqualTo(pinned);
 
-        taskRuns.heartbeat(List.of(claimed.id()), "worker-a");
+        taskRuns.heartbeat(List.of(new TaskAttempt(claimed.id(), claimed.attempt())), "worker-a");
         assertThat(heartbeatAt(claimed.id())).isAfter(pinned);
     }
 
@@ -270,10 +271,10 @@ class TaskClaimConcurrencyTest {
         jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
                 pinned.atOffset(ZoneOffset.UTC), reassigned.id());
 
-        taskRuns.heartbeat(List.of(first.id()), "worker-a");
+        taskRuns.heartbeat(List.of(new TaskAttempt(first.id(), first.attempt())), "worker-a");
         assertThat(heartbeatAt(reassigned.id())).isEqualTo(pinned);
 
-        taskRuns.heartbeat(List.of(reassigned.id()), "worker-b");
+        taskRuns.heartbeat(List.of(new TaskAttempt(reassigned.id(), reassigned.attempt())), "worker-b");
         assertThat(heartbeatAt(reassigned.id())).isAfter(pinned);
     }
 
@@ -380,6 +381,49 @@ class TaskClaimConcurrencyTest {
         assertThat(completed.status()).isEqualTo(ExecutionStatus.SUCCESS);
         assertThat(status(completed, "work")).isEqualTo(TaskStatus.SUCCESS);
         assertThat(completed.tasks().getFirst().outputs()).containsEntry("output", "fresh");
+    }
+
+    @Test
+    void staleAttemptCannotRefreshReclaimedTaskHeartbeat() {
+        workflows.create("""
+                id: heartbeat-fenced-attempt
+                tasks:
+                  - id: work
+                    type: delay
+                    duration: 5s
+                    retry:
+                      maxAttempts: 2
+                      delay: 0ms
+                      multiplier: 1
+                      maxDelay: 0ms
+                """);
+        executions.trigger("heartbeat-fenced-attempt", Map.of(), TriggerType.MANUAL);
+        ClaimedTask firstClaim = executions.claim("worker-a").orElseThrow();
+        assertThat(firstClaim.attempt()).isEqualTo(1);
+
+        Instant staleHeartbeat = Instant.now().minusSeconds(60);
+        jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
+                staleHeartbeat.atOffset(ZoneOffset.UTC), firstClaim.id());
+
+        Instant cutoff = Instant.now().minusSeconds(15);
+        List<TaskRow> stale = taskRuns.findStale(cutoff);
+        assertThat(stale).extracting(TaskRow::id).containsExactly(firstClaim.id());
+        executions.recoverStale(stale.getFirst(), cutoff);
+
+        jdbc.update("UPDATE task_runs SET next_attempt_at = now() WHERE id = ?", firstClaim.id());
+        ClaimedTask secondClaim = executions.claim("worker-a").orElseThrow();
+        assertThat(secondClaim.id()).isEqualTo(firstClaim.id());
+        assertThat(secondClaim.attempt()).isGreaterThan(firstClaim.attempt());
+
+        Instant pinned = Instant.parse("2026-01-01T00:00:00Z");
+        jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
+                pinned.atOffset(ZoneOffset.UTC), secondClaim.id());
+
+        taskRuns.heartbeat(List.of(new TaskAttempt(firstClaim.id(), firstClaim.attempt())), "worker-a");
+        assertThat(heartbeatAt(secondClaim.id())).isEqualTo(pinned);
+
+        taskRuns.heartbeat(List.of(new TaskAttempt(secondClaim.id(), secondClaim.attempt())), "worker-a");
+        assertThat(heartbeatAt(secondClaim.id())).isAfter(pinned);
     }
 
     private Instant heartbeatAt(UUID taskRunId) {

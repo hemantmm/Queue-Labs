@@ -3,9 +3,10 @@ package dev.minikestra.worker;
 import dev.minikestra.config.AppProperties;
 import dev.minikestra.config.WorkerIdentity;
 import dev.minikestra.db.TaskRunRepository;
+import dev.minikestra.db.TaskRunRepository.TaskAttempt;
 import dev.minikestra.db.WorkerRepository;
+import dev.minikestra.worker.InFlight.InFlightTask;
 import java.util.Set;
-import java.util.UUID;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -37,8 +38,12 @@ public class HeartbeatReporter {
         if (!properties.runsWorker()) {
             return;
         }
-        Set<UUID> ids = inFlight.snapshot();
-        taskRuns.heartbeat(ids, identity.id());
-        workers.upsert(identity.id(), properties.worker().concurrency(), ids.size());
+        Set<InFlightTask> tasks = inFlight.snapshot();
+        taskRuns.heartbeat(
+                tasks.stream()
+                        .map(task -> new TaskAttempt(task.taskRunId(), task.attempt()))
+                        .toList(),
+                identity.id());
+        workers.upsert(identity.id(), properties.worker().concurrency(), tasks.size());
     }
 }

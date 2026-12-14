@@ -73,13 +73,13 @@ public class WorkerLoop implements SmartLifecycle {
                     }
                     claimed++;
                     ClaimedTask claimedTask = task.get();
-                    inFlight.add(claimedTask.id());
+                    inFlight.add(claimedTask.id(), claimedTask.attempt());
                     heartbeats.beat();
                     pool.submit(() -> {
                         try {
                             runner.run(claimedTask);
                         } finally {
-                            inFlight.remove(claimedTask.id());
+                            inFlight.remove(claimedTask.id(), claimedTask.attempt());
                             heartbeats.beat();
                         }
                     });
