@@ -1,0 +1,22 @@
+id: resilient-fetch
+description: Calls an HTTP endpoint with a timeout and exponential backoff, then logs the status code.
+schedule: "15 * * * *"
+inputs:
+  url:
+    type: string
+    default: http://api:8080/api/health
+tasks:
+  - id: fetch
+    type: http
+    method: GET
+    url: "{{ inputs.url }}"
+    timeout: 10s
+    retry:
+      maxAttempts: 3
+      delay: 1s
+      multiplier: 2
+      maxDelay: 8s
+  - id: report
+    type: log
+    message: "Fetched {{ tasks.fetch.statusCode }} from {{ inputs.url }}"
+    dependsOn: [fetch]

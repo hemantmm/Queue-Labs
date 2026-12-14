@@ -1,0 +1,46 @@
+server:
+  port: ${SERVER_PORT:8091}
+  error:
+    include-stacktrace: never
+    include-message: never
+
+spring:
+  application:
+    name: minikestra
+  main:
+    banner-mode: off
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:54329/minikestra}
+    username: ${DB_USER:minikestra}
+    password: ${DB_PASSWORD:minikestra}
+    hikari:
+      maximum-pool-size: 8
+  flyway:
+    enabled: true
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  mvc:
+    async:
+      request-timeout: -1
+
+minikestra:
+  role: ${MINIKESTRA_ROLE:all}
+  worker:
+    id: ${WORKER_ID:}
+    poll-interval: 250ms
+    heartbeat-interval: 3s
+    concurrency: ${WORKER_CONCURRENCY:4}
+    stale-after: 15s
+  scheduler:
+    enabled: true
+    poll-interval: 1s
+  reaper:
+    enabled: true
+    interval: 5s
+  seed:
+    enabled: true
+
+logging:
+  level:
+    dev.minikestra: INFO

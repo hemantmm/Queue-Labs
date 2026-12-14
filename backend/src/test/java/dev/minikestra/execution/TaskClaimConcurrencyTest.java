@@ -1,0 +1,214 @@
+package dev.minikestra.execution;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import dev.minikestra.domain.ExecutionStatus;
+import dev.minikestra.domain.TaskStatus;
+import dev.minikestra.domain.TriggerType;
+import dev.minikestra.execution.ExecutionViews.ExecutionDetail;
+import dev.minikestra.execution.ExecutionViews.TaskView;
+import dev.minikestra.workflow.WorkflowService;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@ActiveProfiles("test")
+@Testcontainers
+class TaskClaimConcurrencyTest {
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private WorkflowService workflows;
+
+    @Autowired
+    private ExecutionService executions;
+
+    @BeforeEach
+    void clean() {
+        jdbc.update("DELETE FROM workflows");
+        jdbc.update("DELETE FROM workers");
+    }
+
+    @Test
+    void twoWorkersDoNotClaimTheSameTask() throws Exception {
+        workflows.create("""
+                id: single-claim
+                tasks:
+                  - id: only
+                    type: log
+                    message: hello
+                """);
+        executions.trigger("single-claim", Map.of(), TriggerType.MANUAL);
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(2);
+        List<UUID> claimed = new CopyOnWriteArrayList<>();
+        for (String worker : List.of("worker-a", "worker-b")) {
+            Thread.ofPlatform().start(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    executions.claim(worker).ifPresent(task -> claimed.add(task.id()));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+
+        assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+        start.countDown();
+        assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(claimed).hasSize(1);
+        Integer running = jdbc.queryForObject(
+                "SELECT count(*) FROM task_runs WHERE status = 'RUNNING'", Integer.class);
+        assertThat(running).isEqualTo(1);
+        Integer attempt = jdbc.queryForObject("SELECT attempt FROM task_runs", Integer.class);
+        assertThat(attempt).isEqualTo(1);
+    }
+
+    @Test
+    void dependencyGateReleasesTheNextTaskOnlyAfterSuccess() {
+        workflows.create("""
+                id: gate
+                tasks:
+                  - id: first
+                    type: log
+                    message: one
+                  - id: second
+                    type: log
+                    message: two
+                    dependsOn: [first]
+                """);
+        ExecutionDetail execution = executions.trigger("gate", Map.of(), TriggerType.MANUAL);
+
+        ClaimedTask first = executions.claim("worker-a").orElseThrow();
+        assertThat(first.taskId()).isEqualTo("first");
+        assertThat(executions.claim("worker-b")).isEmpty();
+
+        assertThat(executions.succeed(first, Map.of("output", "one"))).isTrue();
+        ClaimedTask second = executions.claim("worker-b").orElseThrow();
+        assertThat(second.taskId()).isEqualTo("second");
+
+        ExecutionDetail running = executions.get(execution.id());
+        assertThat(running.status()).isEqualTo(ExecutionStatus.RUNNING);
+        assertThat(status(running, "first")).isEqualTo(TaskStatus.SUCCESS);
+    }
+
+    @Test
+    void parallelRootsAreClaimedIndependentlyAndTheJoinWaits() {
+        workflows.create("""
+                id: fan
+                tasks:
+                  - id: left
+                    type: log
+                    message: L
+                  - id: right
+                    type: log
+                    message: R
+                  - id: join
+                    type: log
+                    message: J
+                    dependsOn: [left, right]
+                """);
+        executions.trigger("fan", Map.of(), TriggerType.MANUAL);
+
+        ClaimedTask one = executions.claim("worker-a").orElseThrow();
+        ClaimedTask two = executions.claim("worker-b").orElseThrow();
+        assertThat(Set.of(one.taskId(), two.taskId())).containsExactlyInAnyOrder("left", "right");
+        assertThat(one.id()).isNotEqualTo(two.id());
+        assertThat(executions.claim("worker-c")).isEmpty();
+
+        executions.succeed(one, Map.of("output", one.taskId()));
+        assertThat(executions.claim("worker-c")).isEmpty();
+        executions.succeed(two, Map.of("output", two.taskId()));
+
+        ClaimedTask join = executions.claim("worker-a").orElseThrow();
+        assertThat(join.taskId()).isEqualTo("join");
+    }
+
+    @Test
+    void terminalFailureSkipsDescendants() {
+        workflows.create("""
+                id: fail-fast
+                tasks:
+                  - id: boom
+                    type: log
+                    message: x
+                  - id: after
+                    type: log
+                    message: y
+                    dependsOn: [boom]
+                """);
+        ExecutionDetail execution = executions.trigger("fail-fast", Map.of(), TriggerType.MANUAL);
+        ClaimedTask boom = executions.claim("worker-a").orElseThrow();
+
+        assertThat(executions.fail(boom, "boom", false)).isTrue();
+
+        ExecutionDetail failed = executions.get(execution.id());
+        assertThat(failed.status()).isEqualTo(ExecutionStatus.FAILED);
+        assertThat(status(failed, "boom")).isEqualTo(TaskStatus.FAILED);
+        assertThat(status(failed, "after")).isEqualTo(TaskStatus.SKIPPED);
+        assertThat(executions.claim("worker-b")).isEmpty();
+    }
+
+    @Test
+    void retryWaitsForBackoffThenBecomesClaimable() {
+        workflows.create("""
+                id: retry-me
+                tasks:
+                  - id: flaky
+                    type: shell
+                    command: echo hi
+                    retry:
+                      maxAttempts: 3
+                      delay: 5m
+                      multiplier: 1
+                      maxDelay: 5m
+                """);
+        ExecutionDetail execution = executions.trigger("retry-me", Map.of(), TriggerType.MANUAL);
+        ClaimedTask first = executions.claim("worker-a").orElseThrow();
+        assertThat(executions.fail(first, "transient", true)).isTrue();
+
+        ExecutionDetail waiting = executions.get(execution.id());
+        assertThat(waiting.status()).isEqualTo(ExecutionStatus.RETRYING);
+        assertThat(status(waiting, "flaky")).isEqualTo(TaskStatus.RETRYING);
+        assertThat(executions.claim("worker-b")).isEmpty();
+
+        jdbc.update("UPDATE task_runs SET next_attempt_at = now() WHERE task_id = 'flaky'");
+        ClaimedTask second = executions.claim("worker-b").orElseThrow();
+        assertThat(second.taskId()).isEqualTo("flaky");
+        assertThat(second.attempt()).isEqualTo(2);
+    }
+
+    private static TaskStatus status(ExecutionDetail execution, String taskId) {
+        return execution.tasks().stream()
+                .filter(task -> task.taskId().equals(taskId))
+                .map(TaskView::status)
+                .findFirst()
+                .orElseThrow();
+    }
+}

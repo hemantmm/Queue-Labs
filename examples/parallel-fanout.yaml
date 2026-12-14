@@ -1,0 +1,27 @@
+id: parallel-fanout
+description: Fans three branches out from one start task, then joins them. Workers claim the branches at the same time.
+inputs:
+  topic:
+    type: string
+    default: launch
+tasks:
+  - id: start
+    type: log
+    message: "Starting fan-out for {{ inputs.topic }}"
+  - id: branch_a
+    type: delay
+    duration: 3s
+    dependsOn: [start]
+  - id: branch_b
+    type: shell
+    command: "echo branch-b && sleep 2 && echo done-b"
+    timeout: 15s
+    dependsOn: [start]
+  - id: branch_c
+    type: log
+    message: "Branch C saw {{ tasks.start.output }}"
+    dependsOn: [start]
+  - id: join
+    type: log
+    message: "Joined {{ inputs.topic }}. Shell said {{ tasks.branch_b.output }}"
+    dependsOn: [branch_a, branch_b, branch_c]

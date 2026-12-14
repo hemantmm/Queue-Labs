@@ -1,0 +1,18 @@
+spring:
+  main:
+    banner-mode: off
+
+minikestra:
+  role: api
+  scheduler:
+    enabled: false
+  reaper:
+    enabled: false
+  seed:
+    enabled: false
+  worker:
+    id: test-worker
+    poll-interval: 1h
+    heartbeat-interval: 1h
+    concurrency: 2
+    stale-after: 1h

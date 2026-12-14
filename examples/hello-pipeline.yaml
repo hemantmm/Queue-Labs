@@ -1,0 +1,18 @@
+id: hello-pipeline
+description: Greets an input, waits long enough to watch the run, then confirms.
+inputs:
+  name:
+    type: string
+    default: Minikestra
+tasks:
+  - id: greet
+    type: log
+    message: "Hello, {{ inputs.name }}"
+  - id: pause
+    type: delay
+    duration: 2s
+    dependsOn: [greet]
+  - id: confirm
+    type: log
+    message: "Pipeline finished for {{ inputs.name }}. Greeting was {{ tasks.greet.output }}"
+    dependsOn: [pause]

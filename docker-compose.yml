@@ -1,0 +1,84 @@
+name: minikestra
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: minikestra
+      POSTGRES_USER: minikestra
+      POSTGRES_PASSWORD: minikestra
+    ports:
+      - "54329:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U minikestra -d minikestra"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - minikestra-pg:/var/lib/postgresql/data
+
+  api:
+    image: minikestra-engine
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      MINIKESTRA_ROLE: api
+      DB_URL: jdbc:postgresql://postgres:5432/minikestra
+      DB_USER: minikestra
+      DB_PASSWORD: minikestra
+      SERVER_PORT: "8080"
+    ports:
+      - "8091:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 25s
+
+  worker-a:
+    image: minikestra-engine
+    environment:
+      MINIKESTRA_ROLE: worker
+      WORKER_ID: worker-a
+      WORKER_CONCURRENCY: "4"
+      DB_URL: jdbc:postgresql://postgres:5432/minikestra
+      DB_USER: minikestra
+      DB_PASSWORD: minikestra
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+    depends_on:
+      api:
+        condition: service_healthy
+
+  worker-b:
+    image: minikestra-engine
+    environment:
+      MINIKESTRA_ROLE: worker
+      WORKER_ID: worker-b
+      WORKER_CONCURRENCY: "4"
+      DB_URL: jdbc:postgresql://postgres:5432/minikestra
+      DB_USER: minikestra
+      DB_PASSWORD: minikestra
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+    depends_on:
+      api:
+        condition: service_healthy
+
+  dashboard:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE: http://localhost:8091
+    ports:
+      - "4180:4180"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  minikestra-pg:
