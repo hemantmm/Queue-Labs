@@ -117,6 +117,7 @@ public class ExecutionService {
         boolean updated = taskRuns.finish(
                 task.id(),
                 task.workerId(),
+                task.attempt(),
                 TaskStatus.SUCCESS,
                 json.write(outputs == null ? Map.of() : outputs),
                 null,
@@ -139,7 +140,15 @@ public class ExecutionService {
         TaskStatus status = delay == null ? TaskStatus.FAILED : TaskStatus.RETRYING;
         Instant nextAttempt = delay == null ? null : Instant.now().plus(delay);
         Instant finished = status == TaskStatus.FAILED ? Instant.now() : null;
-        boolean updated = taskRuns.finish(task.id(), task.workerId(), status, null, message, nextAttempt, finished);
+        boolean updated = taskRuns.finish(
+                task.id(),
+                task.workerId(),
+                task.attempt(),
+                status,
+                null,
+                message,
+                nextAttempt,
+                finished);
         if (!updated) {
             log.info("discarded failure for {} because worker {} no longer owns it", task.taskId(), task.workerId());
             return false;

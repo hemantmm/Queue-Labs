@@ -144,6 +144,7 @@ public class TaskRunRepository {
     public boolean finish(
             UUID id,
             String workerId,
+            int attempt,
             TaskStatus status,
             String outputsJson,
             String error,
@@ -151,7 +152,7 @@ public class TaskRunRepository {
             Instant finishedAt
     ) {
         int updated = jdbc.update(connection -> finishStatement(
-                connection, id, workerId, status, outputsJson, error, nextAttemptAt, finishedAt));
+                connection, id, workerId, attempt, status, outputsJson, error, nextAttemptAt, finishedAt));
         return updated == 1;
     }
 
@@ -257,6 +258,7 @@ public class TaskRunRepository {
             Connection connection,
             UUID id,
             String workerId,
+            int attempt,
             TaskStatus status,
             String outputsJson,
             String error,
@@ -273,7 +275,7 @@ public class TaskRunRepository {
                     heartbeat_at = NULL,
                     next_attempt_at = ?,
                     finished_at = ?
-                WHERE id = ? AND status = 'RUNNING' AND worker_id = ?
+                WHERE id = ? AND status = 'RUNNING' AND worker_id = ? AND attempt = ?
                 """);
         statement.setString(1, status.name());
         if (outputsJson == null) {
@@ -300,6 +302,7 @@ public class TaskRunRepository {
         }
         statement.setObject(7, id);
         statement.setString(8, workerId);
+        statement.setInt(9, attempt);
         return statement;
     }
 
