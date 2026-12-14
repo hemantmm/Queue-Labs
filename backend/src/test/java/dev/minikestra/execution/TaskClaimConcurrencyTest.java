@@ -426,6 +426,99 @@ class TaskClaimConcurrencyTest {
         assertThat(heartbeatAt(secondClaim.id())).isAfter(pinned);
     }
 
+    @Test
+    void heartbeatPreventsStaleRecovery() {
+        workflows.create("""
+                id: heartbeat-prevents-recovery
+                tasks:
+                  - id: first
+                    type: delay
+                    duration: 5s
+                  - id: after
+                    type: log
+                    message: done
+                    dependsOn: [first]
+                """);
+        ExecutionDetail execution = executions.trigger("heartbeat-prevents-recovery", Map.of(), TriggerType.MANUAL);
+        ClaimedTask claimed = executions.claim("worker-a").orElseThrow();
+
+        Instant staleHeartbeat = Instant.now().minusSeconds(60);
+        jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
+                staleHeartbeat.atOffset(ZoneOffset.UTC), claimed.id());
+
+        Instant cutoff = Instant.now().minusSeconds(15);
+        List<TaskRow> stale = taskRuns.findStale(cutoff);
+        assertThat(stale).extracting(TaskRow::id).containsExactly(claimed.id());
+
+        taskRuns.heartbeat(List.of(new TaskAttempt(claimed.id(), claimed.attempt())), "worker-a");
+
+        assertThat(executions.recoverStale(stale.getFirst(), cutoff)).isFalse();
+
+        ExecutionDetail current = executions.get(execution.id());
+        assertThat(current.status()).isEqualTo(ExecutionStatus.RUNNING);
+        assertThat(status(current, "after")).isEqualTo(TaskStatus.CREATED);
+
+        TaskView first = current.tasks().stream()
+                .filter(task -> task.taskId().equals("first"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(first.status()).isEqualTo(TaskStatus.RUNNING);
+        assertThat(first.workerId()).isEqualTo("worker-a");
+        assertThat(first.attempt()).isEqualTo(1);
+        assertThat(first.error()).isNull();
+        assertThat(first.logs())
+                .extracting(ExecutionViews.LogLine::message)
+                .containsExactly("attempt 1 claimed by worker-a");
+    }
+
+    @Test
+    void reassignedAttemptCannotBeRecoveredByStaleSnapshot() {
+        workflows.create("""
+                id: stale-snapshot-recovery
+                tasks:
+                  - id: work
+                    type: delay
+                    duration: 5s
+                    retry:
+                      maxAttempts: 2
+                      delay: 0ms
+                      multiplier: 1
+                      maxDelay: 0ms
+                """);
+        ExecutionDetail execution = executions.trigger("stale-snapshot-recovery", Map.of(), TriggerType.MANUAL);
+        ClaimedTask firstClaim = executions.claim("worker-a").orElseThrow();
+
+        Instant staleHeartbeat = Instant.now().minusSeconds(60);
+        jdbc.update("UPDATE task_runs SET heartbeat_at = ? WHERE id = ?",
+                staleHeartbeat.atOffset(ZoneOffset.UTC), firstClaim.id());
+
+        Instant cutoff = Instant.now().minusSeconds(15);
+        List<TaskRow> stale = taskRuns.findStale(cutoff);
+        assertThat(stale).extracting(TaskRow::id).containsExactly(firstClaim.id());
+        TaskRow staleSnapshot = stale.getFirst();
+
+        assertThat(executions.recoverStale(staleSnapshot, cutoff)).isTrue();
+        jdbc.update("UPDATE task_runs SET next_attempt_at = now() WHERE id = ?", firstClaim.id());
+
+        ClaimedTask secondClaim = executions.claim("worker-a").orElseThrow();
+        assertThat(secondClaim.id()).isEqualTo(firstClaim.id());
+        assertThat(secondClaim.attempt()).isEqualTo(2);
+
+        int logsBefore = executions.get(execution.id()).tasks().getFirst().logs().size();
+
+        assertThat(executions.recoverStale(staleSnapshot, cutoff)).isFalse();
+        assertThat(executions.recoverStale(staleSnapshot, Instant.now().plusSeconds(5))).isFalse();
+
+        ExecutionDetail current = executions.get(execution.id());
+        TaskView task = current.tasks().getFirst();
+        assertThat(current.status()).isEqualTo(ExecutionStatus.RUNNING);
+        assertThat(task.status()).isEqualTo(TaskStatus.RUNNING);
+        assertThat(task.workerId()).isEqualTo("worker-a");
+        assertThat(task.attempt()).isEqualTo(2);
+        assertThat(task.error()).isNull();
+        assertThat(task.logs()).hasSize(logsBefore);
+    }
+
     private Instant heartbeatAt(UUID taskRunId) {
         OffsetDateTime timestamp = jdbc.queryForObject(
                 "SELECT heartbeat_at FROM task_runs WHERE id = ?",

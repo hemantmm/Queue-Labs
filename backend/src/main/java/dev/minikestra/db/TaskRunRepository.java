@@ -180,6 +180,8 @@ public class TaskRunRepository {
 
     public boolean markStale(
             UUID id,
+            String workerId,
+            int attempt,
             TaskStatus status,
             String error,
             Instant nextAttemptAt,
@@ -196,7 +198,11 @@ public class TaskRunRepository {
                         heartbeat_at = NULL,
                         next_attempt_at = ?,
                         finished_at = ?
-                    WHERE id = ? AND status = 'RUNNING' AND heartbeat_at < ?
+                    WHERE id = ?
+                      AND status = 'RUNNING'
+                      AND worker_id = ?
+                      AND attempt = ?
+                      AND heartbeat_at < ?
                     """);
             statement.setString(1, status.name());
             statement.setString(2, error);
@@ -211,7 +217,9 @@ public class TaskRunRepository {
                 statement.setObject(4, SqlTime.offset(finishedAt));
             }
             statement.setObject(5, id);
-            statement.setObject(6, SqlTime.offset(cutoff));
+            statement.setString(6, workerId);
+            statement.setInt(7, attempt);
+            statement.setObject(8, SqlTime.offset(cutoff));
             return statement;
         });
         return updated == 1;

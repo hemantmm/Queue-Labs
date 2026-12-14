@@ -165,7 +165,7 @@ public class ExecutionService {
     }
 
     @Transactional
-    public void recoverStale(TaskRow stale, Instant cutoff) {
+    public boolean recoverStale(TaskRow stale, Instant cutoff) {
         StoredTask spec;
         try {
             spec = json.read(stale.specJson(), StoredTask.class);
@@ -177,9 +177,17 @@ public class ExecutionService {
         Instant nextAttempt = delay == null ? null : Instant.now().plus(delay);
         Instant finished = status == TaskStatus.FAILED ? Instant.now() : null;
         String error = spec == null ? "Worker heartbeat expired and the task spec is unreadable" : "Worker heartbeat expired";
-        boolean updated = taskRuns.markStale(stale.id(), status, error, nextAttempt, finished, cutoff);
+        boolean updated = taskRuns.markStale(
+                stale.id(),
+                stale.workerId(),
+                stale.attempt(),
+                status,
+                error,
+                nextAttempt,
+                finished,
+                cutoff);
         if (!updated) {
-            return;
+            return false;
         }
         String detail = delay == null
                 ? error + "; attempts exhausted"
@@ -189,6 +197,7 @@ public class ExecutionService {
             applySkips(stale.executionId());
         }
         rollup(stale.executionId());
+        return true;
     }
 
     @Transactional
