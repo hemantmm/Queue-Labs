@@ -361,9 +361,10 @@ class TaskClaimConcurrencyTest {
         executions.recoverStale(stale.getFirst(), cutoff);
 
         jdbc.update("UPDATE task_runs SET next_attempt_at = now() WHERE id = ?", firstClaim.id());
-        ClaimedTask secondClaim = executions.claim("worker-a").orElseThrow();
+        ClaimedTask secondClaim = executions.claim("worker-b").orElseThrow();
         assertThat(secondClaim.id()).isEqualTo(firstClaim.id());
-        assertThat(secondClaim.attempt()).isGreaterThan(firstClaim.attempt());
+        assertThat(secondClaim.attempt()).isEqualTo(2);
+        assertThat(secondClaim.workerId()).isEqualTo("worker-b");
 
         assertThat(executions.succeed(firstClaim, Map.of("output", "stale"))).isFalse();
         assertThat(executions.fail(firstClaim, "stale-error", false)).isFalse();
@@ -373,6 +374,7 @@ class TaskClaimConcurrencyTest {
         assertThat(stillRunning.status()).isEqualTo(ExecutionStatus.RUNNING);
         assertThat(task.status()).isEqualTo(TaskStatus.RUNNING);
         assertThat(task.attempt()).isEqualTo(secondClaim.attempt());
+        assertThat(task.workerId()).isEqualTo("worker-b");
         assertThat(task.outputs()).isNull();
         assertThat(task.error()).isNull();
 
