@@ -1,0 +1,112 @@
+package core.events;
+
+import core.model.Claim;
+import core.model.TaskHandle;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ReliabilityEventTest {
+    private static final UUID EVENT_ID = UUID.fromString("9de5ff15-5a2b-4d54-88ea-387ad4a575a0");
+    private static final String SCENARIO_ID = "worker-recovery";
+    private static final Instant TIMESTAMP = Instant.parse("2026-01-15T11:30:00Z");
+    private static final EventType TYPE = EventType.CLAIM_ACQUIRED;
+    private static final String DETAIL = "Worker acquired ownership";
+
+    private final TaskHandle task = new TaskHandle("task-1");
+    private final Claim claim = new Claim(task, "grant-41", "worker-1", 0);
+
+    @Test
+    void preservesAllRecordedFields() {
+        ReliabilityEvent event = new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.of(new TaskHandle("task-1")), Optional.of(claim), DETAIL);
+
+        assertEquals(EVENT_ID, event.eventId());
+        assertEquals(SCENARIO_ID, event.scenarioId());
+        assertEquals(TYPE, event.type());
+        assertEquals(TIMESTAMP, event.timestamp());
+        assertEquals(Optional.of(task), event.task());
+        assertEquals(Optional.of(claim), event.claim());
+        assertEquals(DETAIL, event.detail());
+    }
+
+    @Test
+    void assignsDistinctIdsToNewEventsWithIdenticalObservations() {
+        ReliabilityEvent first = ReliabilityEvent.create(SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.of(task), Optional.of(claim), DETAIL);
+        ReliabilityEvent second = ReliabilityEvent.create(SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.of(task), Optional.of(claim), DETAIL);
+
+        assertNotEquals(first.eventId(), second.eventId());
+        assertEquals(TIMESTAMP, first.timestamp());
+        assertEquals(TIMESTAMP, second.timestamp());
+    }
+
+    @Test
+    void allowsWorkerEventsWithoutTaskOrClaimContext() {
+        ReliabilityEvent event = ReliabilityEvent.create(SCENARIO_ID, EventType.WORKER_FAILED, TIMESTAMP,
+                Optional.empty(), Optional.empty(), "Worker exited");
+
+        assertTrue(event.task().isEmpty());
+        assertTrue(event.claim().isEmpty());
+    }
+
+    @Test
+    void allowsTaskEventsWithoutAClaim() {
+        ReliabilityEvent event = ReliabilityEvent.create(SCENARIO_ID, EventType.TASK_SUBMITTED, TIMESTAMP,
+                Optional.of(task), Optional.empty(), "Task submitted");
+
+        assertEquals(Optional.of(task), event.task());
+        assertTrue(event.claim().isEmpty());
+    }
+
+    @Test
+    void derivesTheTaskFromTheClaimWhenOmitted() {
+        ReliabilityEvent event = ReliabilityEvent.create(SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.empty(), Optional.of(claim), DETAIL);
+
+        assertEquals(Optional.of(task), event.task());
+        assertEquals(Optional.of(claim), event.claim());
+    }
+
+    @Test
+    void rejectsAClaimForADifferentTask() {
+        TaskHandle otherTask = new TaskHandle("task-2");
+
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.create(SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.of(otherTask), Optional.of(claim), DETAIL));
+    }
+
+    @Test
+    void rejectsNullFields() {
+        assertThrows(NullPointerException.class, () -> new ReliabilityEvent(null, SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.empty(), Optional.empty(), DETAIL));
+        assertThrows(NullPointerException.class, () -> new ReliabilityEvent(EVENT_ID, null, TYPE, TIMESTAMP,
+                Optional.empty(), Optional.empty(), DETAIL));
+        assertThrows(NullPointerException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID, null, TIMESTAMP,
+                Optional.empty(), Optional.empty(), DETAIL));
+        assertThrows(NullPointerException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE, null,
+                Optional.empty(), Optional.empty(), DETAIL));
+        assertThrows(NullPointerException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE, TIMESTAMP,
+                null, Optional.empty(), DETAIL));
+        assertThrows(NullPointerException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.empty(), null, DETAIL));
+        assertThrows(NullPointerException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.empty(), Optional.empty(), null));
+    }
+
+    @Test
+    void rejectsBlankScenarioIdsAndDetails() {
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.create(" ", TYPE, TIMESTAMP,
+                Optional.empty(), Optional.empty(), DETAIL));
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.create(SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.empty(), Optional.empty(), "\t"));
+    }
+}
