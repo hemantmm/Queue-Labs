@@ -68,6 +68,16 @@ class ReliabilityEventTest {
     }
 
     @Test
+    void recordsCompletionReceiptWithItsTaskAndClaim() {
+        ReliabilityEvent event = ReliabilityEvent.create(SCENARIO_ID, EventType.COMPLETION_RECEIVED, TIMESTAMP,
+                Optional.of(task), Optional.of(claim), "Execution system received the completion request");
+
+        assertEquals(EventType.COMPLETION_RECEIVED, event.type());
+        assertEquals(Optional.of(task), event.task());
+        assertEquals(Optional.of(claim), event.claim());
+    }
+
+    @Test
     void derivesTheTaskFromTheClaimWhenOmitted() {
         ReliabilityEvent event = ReliabilityEvent.create(SCENARIO_ID, TYPE, TIMESTAMP,
                 Optional.empty(), Optional.of(claim), DETAIL);
