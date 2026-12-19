@@ -155,6 +155,35 @@ class AbandonedTaskRecoveryEvaluatorTest {
     }
 
     @Test
+    void passesWhenAnotherWorkerAcquiresTheTaskAfterSameWorkerReacquisition() {
+        Claim reacquired = new Claim(TASK, "grant-2", ORIGINAL.workerId(), ORIGINAL.attempt());
+        Claim replacement = new Claim(TASK, "grant-3", REPLACEMENT.workerId(), REPLACEMENT.attempt());
+        List<ReliabilityEvent> history = List.of(acquired(), failed(),
+                event(OWNERSHIP_REVOKED, ORIGINAL, FAILURE_TIME.plusSeconds(1)),
+                event(CLAIM_ACQUIRED, reacquired, FAILURE_TIME.plusSeconds(2)),
+                event(CLAIM_ACQUIRED, replacement, FAILURE_TIME.plusSeconds(3)));
+
+        InvariantResult result = evaluator.evaluate(history, DEADLINE, true);
+
+        assertEquals(PASS, result.status());
+        assertEquals(eventIds(history), result.evidenceEventIds());
+    }
+
+    @Test
+    void ignoresLaterUnavailabilityIfTheReacquiredGrantCompletesTheTask() {
+        Claim reacquired = new Claim(TASK, "grant-2", ORIGINAL.workerId(), ORIGINAL.attempt());
+        List<ReliabilityEvent> history = List.of(acquired(), failed(),
+                event(CLAIM_ACQUIRED, reacquired, FAILURE_TIME.plusSeconds(1)),
+                event(TASK_COMPLETED, reacquired, FAILURE_TIME.plusSeconds(2)),
+                taskEvent(SCENARIO, TASK_UNAVAILABLE, TASK, DEADLINE.plusSeconds(1)));
+
+        InvariantResult result = evaluator.evaluate(history, DEADLINE, true);
+
+        assertEquals(INCONCLUSIVE, result.status());
+        assertEquals(eventIds(history.subList(0, 4)), result.evidenceEventIds());
+    }
+
+    @Test
     void ignoresRecoveryAndUnavailabilityForOtherTasksOrScenarios() {
         TaskHandle otherTask = new TaskHandle("task-2");
         Claim otherClaim = new Claim(otherTask, REPLACEMENT.ownershipId(), REPLACEMENT.workerId(), 0);

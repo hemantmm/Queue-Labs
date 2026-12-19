@@ -85,8 +85,10 @@ public final class AbandonedTaskRecoveryEvaluator {
                 case CLAIM_ACQUIRED -> {
                     if (claim != null && !isCurrent(claim)) {
                         if (pending != null && !pending.matchesAbandonedGrant(claim)) {
-                            pending.observeReplacement(event, claim);
-                            pending = null;
+                            boolean acquiredByAnotherWorker = pending.observeNewGrant(event, claim);
+                            if (acquiredByAnotherWorker) {
+                                pending = null;
+                            }
                         }
                         currentAcquisition = event;
                     }
@@ -107,11 +109,13 @@ public final class AbandonedTaskRecoveryEvaluator {
                     }
                 }
                 case TASK_COMPLETED -> {
-                    if (pending != null && pending.matchesAbandonedGrant(claim)) {
+                    boolean completedCurrentGrant = isCurrent(claim);
+                    if (pending != null && (completedCurrentGrant
+                            || (currentAcquisition == null && pending.matchesAbandonedGrant(claim)))) {
                         pending.evidence.add(event.eventId());
                         pending = null;
                     }
-                    if (isCurrent(claim)) {
+                    if (completedCurrentGrant) {
                         currentAcquisition = null;
                     }
                 }
@@ -147,13 +151,15 @@ public final class AbandonedTaskRecoveryEvaluator {
             return claim != null && abandoned.ownershipId().equals(claim.ownershipId());
         }
 
-        private void observeReplacement(ReliabilityEvent event, Claim replacement) {
+        private boolean observeNewGrant(ReliabilityEvent event, Claim replacement) {
+            boolean acquiredByAnotherWorker = !abandoned.workerId().equals(replacement.workerId());
             if (status != InvariantStatus.FAIL) {
                 evidence.add(event.eventId());
-                if (!abandoned.workerId().equals(replacement.workerId())) {
+                if (acquiredByAnotherWorker) {
                     status = InvariantStatus.PASS;
                 }
             }
+            return acquiredByAnotherWorker;
         }
 
         private void observeUnavailability(ReliabilityEvent event, Instant deadline) {
