@@ -120,7 +120,7 @@ public final class AbandonedTaskRecoveryEvaluator {
                     }
                 }
                 case TASK_UNAVAILABLE -> {
-                    if (pending != null) {
+                    if (pending != null && (currentAcquisition == null || isCurrent(pending.abandoned))) {
                         pending.observeUnavailability(event, recoveryDeadline);
                     }
                 }

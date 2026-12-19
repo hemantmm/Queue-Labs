@@ -170,6 +170,19 @@ class AbandonedTaskRecoveryEvaluatorTest {
     }
 
     @Test
+    void unattributedUnavailabilityIsInconclusiveWhileAReacquiredGrantIsActive() {
+        Claim reacquired = new Claim(TASK, "grant-2", ORIGINAL.workerId(), ORIGINAL.attempt());
+        List<ReliabilityEvent> history = List.of(acquired(), failed(),
+                event(CLAIM_ACQUIRED, reacquired, FAILURE_TIME.plusSeconds(1)),
+                taskEvent(SCENARIO, TASK_UNAVAILABLE, TASK, DEADLINE.plusSeconds(1)));
+
+        InvariantResult result = evaluator.evaluate(history, DEADLINE, true);
+
+        assertEquals(INCONCLUSIVE, result.status());
+        assertEquals(eventIds(history.subList(0, 3)), result.evidenceEventIds());
+    }
+
+    @Test
     void ignoresLaterUnavailabilityIfTheReacquiredGrantCompletesTheTask() {
         Claim reacquired = new Claim(TASK, "grant-2", ORIGINAL.workerId(), ORIGINAL.attempt());
         List<ReliabilityEvent> history = List.of(acquired(), failed(),
