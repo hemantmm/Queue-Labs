@@ -20,5 +20,10 @@ public enum EventType {
     HEARTBEAT_ACCEPTED,
     /** The execution system explicitly rejected the heartbeat. */
     HEARTBEAT_REJECTED,
-    TASK_COMPLETED
+    TASK_COMPLETED,
+    /**
+     * Target evidence confirms that a task eligible for recovery is unavailable for acquisition.
+     * An attached claim identifies the ownership blocking acquisition.
+     */
+    TASK_UNAVAILABLE
 }
