@@ -2,11 +2,14 @@ package core.events;
 
 import core.model.Claim;
 import core.model.TaskHandle;
+import core.model.TaskSnapshot;
+import core.model.TaskState;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -37,6 +40,7 @@ class ReliabilityEventTest {
         assertEquals(Optional.of(task), event.task());
         assertEquals(Optional.of(claim), event.claim());
         assertEquals(DETAIL, event.detail());
+        assertTrue(event.taskSnapshot().isEmpty());
     }
 
     @Test
@@ -92,6 +96,28 @@ class ReliabilityEventTest {
     }
 
     @Test
+    void preservesTheSnapshotAndDerivesTheTaskWhenOmitted() {
+        TaskSnapshot snapshot = new TaskSnapshot(task, TaskState.SUCCEEDED, Optional.empty(),
+                Map.of("result", "worker-b"), Optional.empty());
+        ReliabilityEvent event = ReliabilityEvent.create(SCENARIO_ID, EventType.TASK_COMPLETED, TIMESTAMP,
+                Optional.empty(), Optional.empty(), "Stored task result observed", snapshot);
+
+        assertEquals(Optional.of(task), event.task());
+        assertEquals(Optional.of(snapshot), event.taskSnapshot());
+    }
+
+    @Test
+    void rejectsSnapshotsForDifferentTasks() {
+        TaskSnapshot snapshot = new TaskSnapshot(new TaskHandle("task-2"), TaskState.SUCCEEDED, Optional.empty(),
+                Map.of(), Optional.empty());
+
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.create(SCENARIO_ID,
+                EventType.TASK_COMPLETED, TIMESTAMP, Optional.of(task), Optional.empty(), DETAIL, snapshot));
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.create(SCENARIO_ID,
+                EventType.TASK_COMPLETED, TIMESTAMP, Optional.empty(), Optional.of(claim), DETAIL, snapshot));
+    }
+
+    @Test
     void derivesTheTaskFromTheClaimWhenOmitted() {
         ReliabilityEvent event = ReliabilityEvent.create(SCENARIO_ID, TYPE, TIMESTAMP,
                 Optional.empty(), Optional.of(claim), DETAIL);
@@ -124,6 +150,8 @@ class ReliabilityEventTest {
                 Optional.empty(), null, DETAIL));
         assertThrows(NullPointerException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE, TIMESTAMP,
                 Optional.empty(), Optional.empty(), null));
+        assertThrows(NullPointerException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE, TIMESTAMP,
+                Optional.empty(), Optional.empty(), DETAIL, null));
     }
 
     @Test

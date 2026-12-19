@@ -2,6 +2,7 @@ package core.events;
 
 import core.model.Claim;
 import core.model.TaskHandle;
+import core.model.TaskSnapshot;
 
 import java.time.Instant;
 import java.util.Objects;
@@ -9,8 +10,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * An observation made during a reliability scenario. A claim supplies the task
- * handle when omitted, and an explicitly supplied handle must match the claim's task.
+ * An observation made during a reliability scenario. A claim or snapshot supplies
+ * an omitted task handle. All supplied task references must agree.
+ * A snapshot on a completion receipt records the stored task data before handling
+ * the request. A snapshot on a completion outcome records the stored data after
+ * handling that request, as evidence separate from the reported outcome.
  */
 public record ReliabilityEvent(
         UUID eventId,
@@ -19,7 +23,8 @@ public record ReliabilityEvent(
         Instant timestamp,
         Optional<TaskHandle> task,
         Optional<Claim> claim,
-        String detail) {
+        String detail,
+        Optional<TaskSnapshot> taskSnapshot) {
     public ReliabilityEvent {
         Objects.requireNonNull(eventId, "eventId");
         Objects.requireNonNull(scenarioId, "scenarioId");
@@ -28,6 +33,7 @@ public record ReliabilityEvent(
         Objects.requireNonNull(task, "task");
         Objects.requireNonNull(claim, "claim");
         Objects.requireNonNull(detail, "detail");
+        Objects.requireNonNull(taskSnapshot, "taskSnapshot");
         if (scenarioId.isBlank()) {
             throw new IllegalArgumentException("scenarioId must not be blank");
         }
@@ -41,6 +47,18 @@ public record ReliabilityEvent(
             }
             task = Optional.of(claimedTask);
         }
+        if (taskSnapshot.isPresent()) {
+            TaskHandle observedTask = taskSnapshot.get().task();
+            if (task.isPresent() && !task.get().equals(observedTask)) {
+                throw new IllegalArgumentException("taskSnapshot must belong to the event task");
+            }
+            task = Optional.of(observedTask);
+        }
+    }
+
+    public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
+                            Optional<TaskHandle> task, Optional<Claim> claim, String detail) {
+        this(eventId, scenarioId, type, timestamp, task, claim, detail, Optional.empty());
     }
 
     /** Creates a new observation with a fresh event ID. */
@@ -52,5 +70,18 @@ public record ReliabilityEvent(
             Optional<Claim> claim,
             String detail) {
         return new ReliabilityEvent(UUID.randomUUID(), scenarioId, type, timestamp, task, claim, detail);
+    }
+
+    /** Creates an observation with a fresh event ID and the task data observed at that point. */
+    public static ReliabilityEvent create(
+            String scenarioId,
+            EventType type,
+            Instant timestamp,
+            Optional<TaskHandle> task,
+            Optional<Claim> claim,
+            String detail,
+            TaskSnapshot taskSnapshot) {
+        return new ReliabilityEvent(UUID.randomUUID(), scenarioId, type, timestamp, task, claim, detail,
+                Optional.of(taskSnapshot));
     }
 }
