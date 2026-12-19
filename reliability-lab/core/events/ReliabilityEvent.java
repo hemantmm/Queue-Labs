@@ -1,6 +1,7 @@
 package core.events;
 
 import core.model.Claim;
+import core.model.CompletionRequest;
 import core.model.TaskHandle;
 import core.model.TaskSnapshot;
 
@@ -15,6 +16,7 @@ import java.util.UUID;
  * A snapshot on a completion receipt records the stored task data before handling
  * the request. A snapshot on a completion outcome records the stored data after
  * handling that request, as evidence separate from the reported outcome.
+ * The optional completion request links these observations to the submitted proposal.
  */
 public record ReliabilityEvent(
         UUID eventId,
@@ -24,7 +26,8 @@ public record ReliabilityEvent(
         Optional<TaskHandle> task,
         Optional<Claim> claim,
         String detail,
-        Optional<TaskSnapshot> taskSnapshot) {
+        Optional<TaskSnapshot> taskSnapshot,
+        Optional<CompletionRequest> completionRequest) {
     public ReliabilityEvent {
         Objects.requireNonNull(eventId, "eventId");
         Objects.requireNonNull(scenarioId, "scenarioId");
@@ -34,6 +37,7 @@ public record ReliabilityEvent(
         Objects.requireNonNull(claim, "claim");
         Objects.requireNonNull(detail, "detail");
         Objects.requireNonNull(taskSnapshot, "taskSnapshot");
+        Objects.requireNonNull(completionRequest, "completionRequest");
         if (scenarioId.isBlank()) {
             throw new IllegalArgumentException("scenarioId must not be blank");
         }
@@ -54,6 +58,27 @@ public record ReliabilityEvent(
             }
             task = Optional.of(observedTask);
         }
+        if (type == EventType.TASK_SNAPSHOT_OBSERVED && taskSnapshot.isEmpty()) {
+            throw new IllegalArgumentException("A task observation requires a snapshot");
+        }
+        if (completionRequest.isPresent()) {
+            switch (type) {
+                case COMPLETION_SUBMITTED, COMPLETION_RECEIVED, COMPLETION_ACCEPTED, COMPLETION_REJECTED -> {
+                    TaskHandle requestedTask = completionRequest.get().proposedResult().task();
+                    if (task.isPresent() && !task.get().equals(requestedTask)) {
+                        throw new IllegalArgumentException("completionRequest must belong to the event task");
+                    }
+                    task = Optional.of(requestedTask);
+                }
+                default -> throw new IllegalArgumentException("A completion request requires a completion event");
+            }
+        }
+    }
+
+    public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
+                            Optional<TaskHandle> task, Optional<Claim> claim, String detail,
+                            Optional<TaskSnapshot> taskSnapshot) {
+        this(eventId, scenarioId, type, timestamp, task, claim, detail, taskSnapshot, Optional.empty());
     }
 
     public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
@@ -83,5 +108,12 @@ public record ReliabilityEvent(
             TaskSnapshot taskSnapshot) {
         return new ReliabilityEvent(UUID.randomUUID(), scenarioId, type, timestamp, task, claim, detail,
                 Optional.of(taskSnapshot));
+    }
+
+    /** Records a completion request stage, optionally accompanied by observed stored data. */
+    public static ReliabilityEvent completion(String scenarioId, EventType type, Instant timestamp, Claim claim,
+                                              CompletionRequest request, Optional<TaskSnapshot> snapshot, String detail) {
+        return new ReliabilityEvent(UUID.randomUUID(), scenarioId, type, timestamp, Optional.empty(),
+                Optional.of(claim), detail, snapshot, Optional.of(request));
     }
 }

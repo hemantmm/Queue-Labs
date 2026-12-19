@@ -1,6 +1,7 @@
 package core.events;
 
 import core.model.Claim;
+import core.model.CompletionRequest;
 import core.model.TaskHandle;
 import core.model.TaskSnapshot;
 import core.model.TaskState;
@@ -41,6 +42,7 @@ class ReliabilityEventTest {
         assertEquals(Optional.of(claim), event.claim());
         assertEquals(DETAIL, event.detail());
         assertTrue(event.taskSnapshot().isEmpty());
+        assertTrue(event.completionRequest().isEmpty());
     }
 
     @Test
@@ -93,6 +95,38 @@ class ReliabilityEventTest {
         assertEquals(heartbeatType, event.type());
         assertEquals(Optional.of(task), event.task());
         assertEquals(Optional.of(claim), event.claim());
+    }
+
+    @Test
+    void keepsTheCompletionProposalSeparateFromTheObservedResult() {
+        TaskSnapshot proposed = new TaskSnapshot(task, TaskState.FAILED, Optional.empty(),
+                Map.of(), Optional.of("request error"));
+        TaskSnapshot observed = new TaskSnapshot(task, TaskState.SUCCEEDED, Optional.empty(),
+                Map.of("result", "winner"), Optional.empty());
+        CompletionRequest request = new CompletionRequest(UUID.randomUUID(), proposed);
+        ReliabilityEvent event = ReliabilityEvent.completion(SCENARIO_ID, EventType.COMPLETION_REJECTED,
+                TIMESTAMP, claim, request, Optional.of(observed), "Rejected competing completion");
+
+        assertEquals(Optional.of(request), event.completionRequest());
+        assertEquals(Optional.of(observed), event.taskSnapshot());
+        assertEquals(Optional.of(task), event.task());
+    }
+
+    @Test
+    void rejectsMissingOrInconsistentCompletionEvidence() {
+        TaskSnapshot proposed = new TaskSnapshot(task, TaskState.SUCCEEDED, Optional.empty(),
+                Map.of("result", "winner"), Optional.empty());
+        CompletionRequest request = new CompletionRequest(UUID.randomUUID(), proposed);
+        Claim unrelated = new Claim(new TaskHandle("other-task"), "other-grant", "worker-2", 0);
+
+        assertThrows(NullPointerException.class, () -> new CompletionRequest(null, proposed));
+        assertThrows(NullPointerException.class, () -> new CompletionRequest(UUID.randomUUID(), null));
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.completion(SCENARIO_ID,
+                EventType.COMPLETION_RECEIVED, TIMESTAMP, unrelated, request, Optional.empty(), DETAIL));
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.completion(SCENARIO_ID,
+                EventType.HEARTBEAT_ACCEPTED, TIMESTAMP, claim, request, Optional.empty(), DETAIL));
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.create(SCENARIO_ID,
+                EventType.TASK_SNAPSHOT_OBSERVED, TIMESTAMP, Optional.of(task), Optional.empty(), DETAIL));
     }
 
     @Test

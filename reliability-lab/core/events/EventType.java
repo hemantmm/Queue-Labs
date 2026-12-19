@@ -25,5 +25,7 @@ public enum EventType {
      * Target evidence confirms that a task eligible for recovery is unavailable for acquisition.
      * An attached claim identifies the ownership blocking acquisition.
      */
-    TASK_UNAVAILABLE
+    TASK_UNAVAILABLE,
+    /** An independent observation of stored task data. */
+    TASK_SNAPSHOT_OBSERVED
 }

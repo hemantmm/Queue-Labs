@@ -20,8 +20,8 @@ import static core.events.EventType.COMPLETION_REJECTED;
 
 /**
  * Evaluates INV-003 using ownership, completion outcomes, and recorded task data.
- * Overlapping requests on one ownership grant yield inconclusive evidence because
- * the event model has no identifier shared by the observations of one request.
+ * This evaluator correlates by grant, so overlapping requests on one grant
+ * yield inconclusive evidence.
  */
 public final class StaleResultOverwriteEvaluator {
     public static final Invariant INVARIANT = new Invariant("INV-003", "Stale results cannot overwrite completed tasks",
