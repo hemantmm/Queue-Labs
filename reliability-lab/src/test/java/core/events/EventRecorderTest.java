@@ -1,7 +1,10 @@
 package core.events;
 
+import core.model.Claim;
 import core.model.TaskHandle;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -34,6 +37,30 @@ class EventRecorderTest {
         recorder.record(submitted);
 
         assertEquals(List.of(submitted), recorder.events());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EventType.class, names = {"HEARTBEAT_ACCEPTED", "HEARTBEAT_REJECTED"})
+    void recordsHeartbeatSubmissionReceiptAndOutcomeAsSeparateObservations(EventType outcomeType) {
+        Claim claim = new Claim(TASK, "grant-1", "worker-1", 0);
+        ReliabilityEvent submitted = ReliabilityEvent.create(SCENARIO_ID, EventType.HEARTBEAT_SUBMITTED, TIMESTAMP,
+                Optional.of(TASK), Optional.of(claim), "Heartbeat sent");
+        ReliabilityEvent received = ReliabilityEvent.create(SCENARIO_ID, EventType.HEARTBEAT_RECEIVED, TIMESTAMP,
+                Optional.of(TASK), Optional.of(claim), "Execution system received the heartbeat");
+        ReliabilityEvent outcome = ReliabilityEvent.create(SCENARIO_ID, outcomeType, TIMESTAMP,
+                Optional.of(TASK), Optional.of(claim), outcomeType.name());
+
+        recorder.record(submitted);
+        assertEquals(List.of(submitted), recorder.events());
+
+        recorder.record(received);
+        assertEquals(List.of(submitted, received), recorder.events());
+
+        recorder.record(outcome);
+        List<ReliabilityEvent> expected = List.of(submitted, received, outcome);
+        assertEquals(expected, recorder.events());
+        assertEquals(expected, recorder.eventsForScenario(SCENARIO_ID));
+        assertEquals(expected, recorder.eventsForTask(TASK));
     }
 
     @Test

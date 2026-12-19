@@ -12,6 +12,13 @@ public enum EventType {
     COMPLETION_RECEIVED,
     COMPLETION_ACCEPTED,
     COMPLETION_REJECTED,
+    /** A heartbeat request was sent to the execution system. */
+    HEARTBEAT_SUBMITTED,
+    /** Receipt of the heartbeat request by the execution system is confirmed. */
     HEARTBEAT_RECEIVED,
+    /** The execution system accepted the heartbeat as a lease refresh. */
+    HEARTBEAT_ACCEPTED,
+    /** The execution system explicitly rejected the heartbeat. */
+    HEARTBEAT_REJECTED,
     TASK_COMPLETED
 }

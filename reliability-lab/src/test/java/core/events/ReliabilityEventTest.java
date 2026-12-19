@@ -3,6 +3,8 @@ package core.events;
 import core.model.Claim;
 import core.model.TaskHandle;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -73,6 +75,18 @@ class ReliabilityEventTest {
                 Optional.of(task), Optional.of(claim), "Execution system received the completion request");
 
         assertEquals(EventType.COMPLETION_RECEIVED, event.type());
+        assertEquals(Optional.of(task), event.task());
+        assertEquals(Optional.of(claim), event.claim());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EventType.class, names = {"HEARTBEAT_SUBMITTED", "HEARTBEAT_RECEIVED",
+            "HEARTBEAT_ACCEPTED", "HEARTBEAT_REJECTED"})
+    void representsEachHeartbeatObservationWithItsTaskAndClaim(EventType heartbeatType) {
+        ReliabilityEvent event = ReliabilityEvent.create(SCENARIO_ID, heartbeatType, TIMESTAMP,
+                Optional.of(task), Optional.of(claim), heartbeatType.name());
+
+        assertEquals(heartbeatType, event.type());
         assertEquals(Optional.of(task), event.task());
         assertEquals(Optional.of(claim), event.claim());
     }
