@@ -87,11 +87,8 @@ public final class CurrentOwnerCompletionEvaluator {
         private Owner currentOwner;
 
         private void observe(ReliabilityEvent event, List<Completion> completions) {
-            if (event.type() == EventType.TASK_COMPLETED) {
-                currentOwner = null;
-                return;
-            }
             if (event.claim().isEmpty()) {
+                // An ownership change requires evidence identifying the affected claim.
                 return;
             }
 
@@ -102,8 +99,10 @@ public final class CurrentOwnerCompletionEvaluator {
                     claim.acquisition = event.eventId();
                     currentOwner = new Owner(ownershipId, event.eventId());
                 }
-                case OWNERSHIP_REVOKED -> {
-                    claim.revocation = event.eventId();
+                case OWNERSHIP_REVOKED, TASK_COMPLETED -> {
+                    if (event.type() == EventType.OWNERSHIP_REVOKED) {
+                        claim.revocation = event.eventId();
+                    }
                     if (currentOwner != null && currentOwner.ownershipId().equals(ownershipId)) {
                         currentOwner = null;
                     }

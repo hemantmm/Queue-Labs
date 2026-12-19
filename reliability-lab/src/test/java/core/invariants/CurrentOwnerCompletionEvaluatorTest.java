@@ -174,6 +174,32 @@ class CurrentOwnerCompletionEvaluatorTest {
     }
 
     @Test
+    void taskCompletionByTheCurrentClaimClosesTheOwnershipWindow() {
+        List<ReliabilityEvent> history = reassignedTo(REPLACEMENT, event(TASK_COMPLETED, REPLACEMENT),
+                event(COMPLETION_RECEIVED, ORIGINAL), event(COMPLETION_ACCEPTED, ORIGINAL));
+
+        assertEquals(INCONCLUSIVE, evaluator.evaluate(history, true).status());
+    }
+
+    @Test
+    void taskCompletionByASupersededClaimPreservesTheReplacementOwner() {
+        List<ReliabilityEvent> history = reassignedTo(REPLACEMENT, event(TASK_COMPLETED, ORIGINAL),
+                event(COMPLETION_RECEIVED, ORIGINAL), event(COMPLETION_ACCEPTED, ORIGINAL));
+
+        assertEquals(FAIL, evaluator.evaluate(history, true).status());
+    }
+
+    @Test
+    void taskCompletionWithoutAClaimPreservesTheRecordedOwner() {
+        ReliabilityEvent unattributed = ReliabilityEvent.create(SCENARIO, TASK_COMPLETED, TIME,
+                Optional.of(TASK), Optional.empty(), "Task completion was observed");
+        List<ReliabilityEvent> history = reassignedTo(REPLACEMENT, unattributed,
+                event(COMPLETION_RECEIVED, ORIGINAL), event(COMPLETION_ACCEPTED, ORIGINAL));
+
+        assertEquals(FAIL, evaluator.evaluate(history, true).status());
+    }
+
+    @Test
     void isInconclusiveWhenOverlappingSubmissionsShareTheSameClaim() {
         List<ReliabilityEvent> history = reassignedTo(REPLACEMENT, event(COMPLETION_SUBMITTED, ORIGINAL),
                 event(COMPLETION_SUBMITTED, ORIGINAL), event(COMPLETION_RECEIVED, ORIGINAL),
