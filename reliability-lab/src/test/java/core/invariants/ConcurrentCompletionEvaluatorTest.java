@@ -112,6 +112,17 @@ class ConcurrentCompletionEvaluatorTest {
         assertEquals(INCONCLUSIVE, evaluate(history).status());
     }
 
+    @Test
+    void terminalStateRegressionFailsEvenWhenBothRequestsAreRejected() {
+        List<ReliabilityEvent> history = race(completion(COMPLETION_REJECTED, FIRST),
+                completion(COMPLETION_REJECTED, SECOND), observed(SUCCESS), observed(INITIAL));
+
+        InvariantResult result = evaluate(history);
+
+        assertEquals(FAIL, result.status());
+        assertEquals("The task regressed from a terminal state to a non-terminal state.", result.explanation());
+    }
+
     @ParameterizedTest
     @EnumSource(value = EventType.class, names = {"CLAIM_ACQUIRED", "COMPLETION_SUBMITTED", "COMPLETION_RECEIVED",
             "COMPLETION_ACCEPTED", "COMPLETION_REJECTED", "TASK_SNAPSHOT_OBSERVED"})
