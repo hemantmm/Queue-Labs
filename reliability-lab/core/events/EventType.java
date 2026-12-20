@@ -27,5 +27,7 @@ public enum EventType {
      */
     TASK_UNAVAILABLE,
     /** An independent observation of stored task data. */
-    TASK_SNAPSHOT_OBSERVED
+    TASK_SNAPSHOT_OBSERVED,
+    /** The downstream task requires successful completion of the declared prerequisite. */
+    DEPENDENCY_DECLARED
 }

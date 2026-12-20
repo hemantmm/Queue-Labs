@@ -2,6 +2,7 @@ package core.events;
 
 import core.model.Claim;
 import core.model.CompletionRequest;
+import core.model.TaskDependency;
 import core.model.TaskHandle;
 import core.model.TaskSnapshot;
 import core.model.TaskState;
@@ -43,6 +44,41 @@ class ReliabilityEventTest {
         assertEquals(DETAIL, event.detail());
         assertTrue(event.taskSnapshot().isEmpty());
         assertTrue(event.completionRequest().isEmpty());
+        assertTrue(event.dependency().isEmpty());
+    }
+
+    @Test
+    void recordsBothEndsOfADependencyInTheDeclaringScenario() {
+        TaskDependency dependency = new TaskDependency(task, new TaskHandle("upstream"), 2);
+        ReliabilityEvent event = ReliabilityEvent.dependencyDeclared(SCENARIO_ID, TIMESTAMP, dependency, DETAIL);
+
+        assertEquals(EventType.DEPENDENCY_DECLARED, event.type());
+        assertEquals(SCENARIO_ID, event.scenarioId());
+        assertEquals(Optional.of(task), event.task());
+        assertEquals(Optional.of(dependency), event.dependency());
+    }
+
+    @Test
+    void rejectsInvalidDependencyDefinitions() {
+        TaskHandle upstream = new TaskHandle("upstream");
+        assertThrows(NullPointerException.class, () -> new TaskDependency(null, upstream, 1));
+        assertThrows(NullPointerException.class, () -> new TaskDependency(task, null, 1));
+        assertThrows(IllegalArgumentException.class, () -> new TaskDependency(task, task, 1));
+        assertThrows(IllegalArgumentException.class, () -> new TaskDependency(task, upstream, 0));
+    }
+
+    @Test
+    void requiresDependencyPayloadsToMatchTheEventTypeAndDownstreamTask() {
+        TaskHandle upstream = new TaskHandle("upstream");
+        TaskDependency dependency = new TaskDependency(task, upstream, 1);
+        assertThrows(IllegalArgumentException.class, () -> ReliabilityEvent.create(SCENARIO_ID,
+                EventType.DEPENDENCY_DECLARED, TIMESTAMP, Optional.of(task), Optional.empty(), DETAIL));
+        assertThrows(IllegalArgumentException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE,
+                TIMESTAMP, Optional.of(task), Optional.empty(), DETAIL, Optional.empty(), Optional.empty(),
+                Optional.of(dependency)));
+        assertThrows(IllegalArgumentException.class, () -> new ReliabilityEvent(EVENT_ID, SCENARIO_ID,
+                EventType.DEPENDENCY_DECLARED, TIMESTAMP, Optional.of(upstream), Optional.empty(), DETAIL,
+                Optional.empty(), Optional.empty(), Optional.of(dependency)));
     }
 
     @Test

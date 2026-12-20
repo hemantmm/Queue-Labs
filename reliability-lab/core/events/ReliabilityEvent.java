@@ -2,6 +2,7 @@ package core.events;
 
 import core.model.Claim;
 import core.model.CompletionRequest;
+import core.model.TaskDependency;
 import core.model.TaskHandle;
 import core.model.TaskSnapshot;
 
@@ -17,6 +18,7 @@ import java.util.UUID;
  * the request. A snapshot on a completion outcome records the stored data after
  * handling that request, as evidence separate from the reported outcome.
  * The optional completion request links these observations to the submitted proposal.
+ * For a dependency declaration, the event task is the downstream task.
  */
 public record ReliabilityEvent(
         UUID eventId,
@@ -27,7 +29,8 @@ public record ReliabilityEvent(
         Optional<Claim> claim,
         String detail,
         Optional<TaskSnapshot> taskSnapshot,
-        Optional<CompletionRequest> completionRequest) {
+        Optional<CompletionRequest> completionRequest,
+        Optional<TaskDependency> dependency) {
     public ReliabilityEvent {
         Objects.requireNonNull(eventId, "eventId");
         Objects.requireNonNull(scenarioId, "scenarioId");
@@ -38,11 +41,22 @@ public record ReliabilityEvent(
         Objects.requireNonNull(detail, "detail");
         Objects.requireNonNull(taskSnapshot, "taskSnapshot");
         Objects.requireNonNull(completionRequest, "completionRequest");
+        Objects.requireNonNull(dependency, "dependency");
         if (scenarioId.isBlank()) {
             throw new IllegalArgumentException("scenarioId must not be blank");
         }
         if (detail.isBlank()) {
             throw new IllegalArgumentException("detail must not be blank");
+        }
+        if ((type == EventType.DEPENDENCY_DECLARED) != dependency.isPresent()) {
+            throw new IllegalArgumentException("Dependency declarations require a dependency and only they can carry one");
+        }
+        if (dependency.isPresent()) {
+            TaskHandle downstream = dependency.get().downstream();
+            if (task.isPresent() && !task.get().equals(downstream)) {
+                throw new IllegalArgumentException("The event task must be the downstream task");
+            }
+            task = Optional.of(downstream);
         }
         if (claim.isPresent()) {
             TaskHandle claimedTask = claim.get().task();
@@ -73,6 +87,12 @@ public record ReliabilityEvent(
                 default -> throw new IllegalArgumentException("A completion request requires a completion event");
             }
         }
+    }
+
+    public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
+                            Optional<TaskHandle> task, Optional<Claim> claim, String detail,
+                            Optional<TaskSnapshot> taskSnapshot, Optional<CompletionRequest> completionRequest) {
+        this(eventId, scenarioId, type, timestamp, task, claim, detail, taskSnapshot, completionRequest, Optional.empty());
     }
 
     public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
@@ -115,5 +135,13 @@ public record ReliabilityEvent(
                                               CompletionRequest request, Optional<TaskSnapshot> snapshot, String detail) {
         return new ReliabilityEvent(UUID.randomUUID(), scenarioId, type, timestamp, Optional.empty(),
                 Optional.of(claim), detail, snapshot, Optional.of(request));
+    }
+
+    /** Records one prerequisite configured for a downstream task in this scenario. */
+    public static ReliabilityEvent dependencyDeclared(String scenarioId, Instant timestamp,
+                                                       TaskDependency dependency, String detail) {
+        return new ReliabilityEvent(UUID.randomUUID(), scenarioId, EventType.DEPENDENCY_DECLARED, timestamp,
+                Optional.of(dependency.downstream()), Optional.empty(), detail, Optional.empty(), Optional.empty(),
+                Optional.of(dependency));
     }
 }
