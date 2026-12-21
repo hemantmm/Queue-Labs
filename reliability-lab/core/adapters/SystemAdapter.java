@@ -1,5 +1,6 @@
 package core.adapters;
 
+import core.adapters.AdapterCapabilities.Capability;
 import core.events.ReliabilityEvent;
 import core.model.Claim;
 import core.model.OperationResult;
@@ -8,6 +9,7 @@ import core.model.TaskSnapshot;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
@@ -20,8 +22,13 @@ import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
  * private and translate states, ownership grants and attempt numbers into core models.
  * Each task handle identifies one execution for the lifetime of this adapter.
  *
- * Implement the operations advertised by capabilities(). The default methods signal
- * unsupported operations explicitly. Scenario IDs must be nonblank and arguments non-null.
+ * Adapters must override every operation they advertise. A valid call to an inherited
+ * default throws IllegalStateException for an advertised operation and
+ * UnsupportedOperationException for an unadvertised operation.
+ *
+ * Overrides must apply the same argument checks before checking support or contacting
+ * the target. Null arguments cause NullPointerException. Blank scenario IDs and
+ * nonpositive timeouts cause IllegalArgumentException.
  */
 public interface SystemAdapter {
     AdapterCapabilities capabilities();
@@ -31,12 +38,15 @@ public interface SystemAdapter {
      * framework handle. Report an indeterminate outcome if acceptance cannot be confirmed.
      */
     default OperationResult submitTask(String scenarioId, TaskHandle task) {
-        throw new UnsupportedOperationException(TASK_SUBMISSION.name());
+        validateScenarioId(scenarioId);
+        Objects.requireNonNull(task, "task");
+        throw missingOperation(TASK_SUBMISSION);
     }
 
     /** Return the observed state and stored data for this task. */
     default TaskSnapshot observeTask(TaskHandle task) {
-        throw new UnsupportedOperationException(TASK_OBSERVATION.name());
+        Objects.requireNonNull(task, "task");
+        throw missingOperation(TASK_OBSERVATION);
     }
 
     /**
@@ -44,11 +54,31 @@ public interface SystemAdapter {
      * A new grant needs a distinct ownership ID even when worker and attempt are reused.
      */
     default Optional<Claim> awaitClaim(TaskHandle task, Duration timeout) throws InterruptedException {
-        throw new UnsupportedOperationException(CLAIM_OBSERVATION.name());
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(timeout, "timeout");
+        if (!timeout.isPositive()) {
+            throw new IllegalArgumentException("timeout must be positive");
+        }
+        throw missingOperation(CLAIM_OBSERVATION);
     }
 
     /** Return an immutable snapshot of scenario evidence in recording order with stable event IDs. */
     default List<ReliabilityEvent> eventsForScenario(String scenarioId) {
-        throw new UnsupportedOperationException(EVIDENCE_COLLECTION.name());
+        validateScenarioId(scenarioId);
+        throw missingOperation(EVIDENCE_COLLECTION);
+    }
+
+    private static void validateScenarioId(String scenarioId) {
+        Objects.requireNonNull(scenarioId, "scenarioId");
+        if (scenarioId.isBlank()) {
+            throw new IllegalArgumentException("scenarioId must not be blank");
+        }
+    }
+
+    private RuntimeException missingOperation(Capability capability) {
+        if (capabilities().supports(capability)) {
+            return new IllegalStateException("Adapter advertises " + capability + " but inherits its default operation");
+        }
+        return new UnsupportedOperationException(capability.name());
     }
 }

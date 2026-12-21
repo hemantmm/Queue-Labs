@@ -28,6 +28,18 @@ class AdapterCapabilitiesTest {
     }
 
     @Test
+    void invariantTestingCapabilitiesDoNotRequireOperationalCapabilities() {
+        AdapterCapabilities capabilities = new AdapterCapabilities(Set.of(OWNERSHIP_FENCING, HEARTBEAT,
+                Capability.STALE_RESULT_OVERWRITE, Capability.ABANDONED_TASK_RECOVERY,
+                Capability.CONCURRENT_COMPLETION, Capability.RETRY_BUDGETS, Capability.TASK_DEPENDENCIES));
+
+        assertFalse(capabilities.supports(Capability.TASK_SUBMISSION));
+        assertFalse(capabilities.supports(Capability.TASK_OBSERVATION));
+        assertFalse(capabilities.supports(Capability.CLAIM_OBSERVATION));
+        assertFalse(capabilities.supports(Capability.EVIDENCE_COLLECTION));
+    }
+
+    @Test
     void emptyDeclarationSupportsNothing() {
         AdapterCapabilities capabilities = new AdapterCapabilities(Set.of());
 

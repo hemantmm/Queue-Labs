@@ -3,15 +3,22 @@ package core.adapters;
 import java.util.Objects;
 import java.util.Set;
 
-/** Immutable declaration of the operations and reliability tests available through an adapter. */
+/**
+ * Independent declarations of available operations and reliability tests.
+ * Each advertised operation requires the corresponding SystemAdapter implementation.
+ * Test capabilities describe what can be exercised and observed through any mechanism.
+ */
 public record AdapterCapabilities(Set<Capability> supported) {
     public enum Capability {
+        /** Requires {@link SystemAdapter#submitTask}. */
         TASK_SUBMISSION,
+        /** Requires {@link SystemAdapter#observeTask}. */
         TASK_OBSERVATION,
+        /** Requires {@link SystemAdapter#awaitClaim}. */
         CLAIM_OBSERVATION,
+        /** Requires {@link SystemAdapter#eventsForScenario}. */
         EVIDENCE_COLLECTION,
 
-        // Test capabilities describe what can be exercised and observed, regardless of the verdict.
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,
         /** Exercise stale heartbeats and observe receipt and lease refresh decisions. */
