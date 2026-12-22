@@ -45,16 +45,65 @@ class ScenarioExecutionTest {
             adapter.eventsForScenario(id).forEach(recorder::record);
     private static final Scenario.Evaluator EVALUATE = new CurrentOwnerCompletionEvaluator()::evaluate;
 
-    // Test-only example of the execution contract.
-    private final ScenarioExecution execution = (scenario, adapter) -> {
-        AdapterCapabilities capabilities = adapter.capabilities();
-        EventRecorder recorder = new EventRecorder();
-        if (scenario.isSupportedBy(capabilities)) {
-            scenario.action().perform(scenario.scenarioId(), adapter, recorder);
-        }
-        List<ReliabilityEvent> history = recorder.eventsForScenario(scenario.scenarioId());
-        return scenario.evaluate(capabilities, history);
-    };
+    private final ScenarioExecution execution = new DefaultScenarioExecution();
+
+    @Test
+    void validatesInputsBeforeRunningTheAction() {
+        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, EVALUATE);
+        SystemAdapter untouched = () -> fail("Adapter accessed for a null scenario");
+
+        assertThrows(NullPointerException.class, () -> execution.execute(null, untouched));
+        assertThrows(NullPointerException.class, () -> execution.execute(scenario, null));
+        assertThrows(NullPointerException.class, () -> execution.execute(scenario, () -> null));
+    }
+
+    @Test
+    void readsCapabilitiesOncePerRunAndLeavesEvidenceCollectionToTheAction() throws InterruptedException {
+        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, EVALUATE);
+        var adapter = new SystemAdapter() {
+            int capabilityReads;
+            int evidenceReads;
+
+            @Override
+            public AdapterCapabilities capabilities() {
+                return new AdapterCapabilities(++capabilityReads == 1 ? REQUIRED : Set.of());
+            }
+
+            @Override
+            public List<ReliabilityEvent> eventsForScenario(String scenarioId) {
+                assertEquals(ID, scenarioId);
+                evidenceReads++;
+                return List.of();
+            }
+        };
+
+        assertEquals(INCONCLUSIVE, execution.execute(scenario, adapter).invariantResult().status());
+        assertEquals(1, adapter.capabilityReads);
+        assertEquals(1, adapter.evidenceReads);
+        assertEquals(UNSUPPORTED, execution.execute(scenario, adapter).invariantResult().status());
+        assertEquals(2, adapter.capabilityReads);
+        assertEquals(1, adapter.evidenceReads);
+    }
+
+    @Test
+    void isolatesRepeatedRunsAndExcludesOtherScenariosBeforeEvaluation() throws InterruptedException {
+        List<ReliabilityEvent> expected = history(COMPLETION_REJECTED);
+        Scenario.Action record = (id, adapter, recorder) -> {
+            assertTrue(recorder.events().isEmpty());
+            recorder.record(ReliabilityEvent.create("other", CLAIM_ACQUIRED, Instant.EPOCH,
+                    Optional.empty(), Optional.empty(), "Unrelated claim"));
+            expected.forEach(recorder::record);
+        };
+        Scenario scenario = new Scenario(ID, DESCRIPTION, Set.of(OWNERSHIP_FENCING), record, INVARIANT,
+                (history, supported) -> {
+                    assertEquals(expected, history);
+                    return EVALUATE.evaluate(history, supported);
+                });
+        SystemAdapter adapter = () -> new AdapterCapabilities(Set.of(OWNERSHIP_FENCING));
+
+        assertEquals(expected, execution.execute(scenario, adapter).events());
+        assertEquals(expected, execution.execute(scenario, adapter).events());
+    }
 
     @Test
     void sameScenarioAndEvaluatorUseEachAdaptersOwnEvidenceInRecordingOrder() throws InterruptedException {
