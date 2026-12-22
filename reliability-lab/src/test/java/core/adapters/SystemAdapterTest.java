@@ -6,10 +6,9 @@ import core.events.EventType;
 import core.events.ReliabilityEvent;
 import core.invariants.CurrentOwnerCompletionEvaluator;
 import core.invariants.InvariantStatus;
+import core.model.ScenarioRun;
 import core.model.TaskHandle;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -27,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SystemAdapterTest {
-    private static final String SCENARIO = "worker-recovery";
+    private static final ScenarioRun RUN = ScenarioRun.start("worker-recovery");
     private static final TaskHandle TASK = new TaskHandle("task-1");
 
     private static SystemAdapter defaultsWith(Capability... advertised) {
@@ -39,19 +38,19 @@ class SystemAdapterTest {
     void optionalOperationsExplicitlyReportMissingSupport() {
         SystemAdapter adapter = defaultsWith();
 
-        assertThrows(UnsupportedOperationException.class, () -> adapter.submitTask(SCENARIO, TASK));
+        assertThrows(UnsupportedOperationException.class, () -> adapter.submitTask(RUN, TASK));
         assertThrows(UnsupportedOperationException.class, () -> adapter.observeTask(TASK));
         assertThrows(UnsupportedOperationException.class, () -> adapter.awaitClaim(TASK, Duration.ofSeconds(1)));
-        assertThrows(UnsupportedOperationException.class, () -> adapter.eventsForScenario(SCENARIO));
+        assertThrows(UnsupportedOperationException.class, () -> adapter.eventsForRun(RUN));
     }
 
     @Test
     void advertisingAnOperationRequiresOverridingItsDefault() {
-        assertThrows(IllegalStateException.class, () -> defaultsWith(TASK_SUBMISSION).submitTask(SCENARIO, TASK));
+        assertThrows(IllegalStateException.class, () -> defaultsWith(TASK_SUBMISSION).submitTask(RUN, TASK));
         assertThrows(IllegalStateException.class, () -> defaultsWith(TASK_OBSERVATION).observeTask(TASK));
         assertThrows(IllegalStateException.class,
                 () -> defaultsWith(CLAIM_OBSERVATION).awaitClaim(TASK, Duration.ofSeconds(1)));
-        assertThrows(IllegalStateException.class, () -> defaultsWith(EVIDENCE_COLLECTION).eventsForScenario(SCENARIO));
+        assertThrows(IllegalStateException.class, () -> defaultsWith(EVIDENCE_COLLECTION).eventsForRun(RUN));
     }
 
     @Test
@@ -59,20 +58,11 @@ class SystemAdapterTest {
         SystemAdapter adapter = defaultsWith();
 
         assertThrows(NullPointerException.class, () -> adapter.submitTask(null, TASK));
-        assertThrows(NullPointerException.class, () -> adapter.submitTask(SCENARIO, null));
+        assertThrows(NullPointerException.class, () -> adapter.submitTask(RUN, null));
         assertThrows(NullPointerException.class, () -> adapter.observeTask(null));
         assertThrows(NullPointerException.class, () -> adapter.awaitClaim(null, Duration.ofSeconds(1)));
         assertThrows(NullPointerException.class, () -> adapter.awaitClaim(TASK, null));
-        assertThrows(NullPointerException.class, () -> adapter.eventsForScenario(null));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"", " ", "\t"})
-    void rejectsBlankScenarioIdsBeforeCheckingSupport(String scenarioId) {
-        SystemAdapter adapter = defaultsWith();
-
-        assertThrows(IllegalArgumentException.class, () -> adapter.submitTask(scenarioId, TASK));
-        assertThrows(IllegalArgumentException.class, () -> adapter.eventsForScenario(scenarioId));
+        assertThrows(NullPointerException.class, () -> adapter.eventsForRun(null));
     }
 
     @Test
@@ -95,17 +85,17 @@ class SystemAdapterTest {
             }
 
             @Override
-            public List<ReliabilityEvent> eventsForScenario(String scenarioId) {
-                return recorder.eventsForScenario(scenarioId);
+            public List<ReliabilityEvent> eventsForRun(ScenarioRun run) {
+                return recorder.eventsForRun(run);
             }
         };
-        ReliabilityEvent submitted = ReliabilityEvent.create(SCENARIO, EventType.TASK_SUBMITTED, Instant.EPOCH,
+        ReliabilityEvent submitted = ReliabilityEvent.create(RUN, EventType.TASK_SUBMITTED, Instant.EPOCH,
                 Optional.of(TASK), Optional.empty(), "Task submitted");
         recorder.record(submitted);
 
         assertTrue(adapter.capabilities().supports(EVIDENCE_COLLECTION));
-        assertEquals(List.of(submitted), adapter.eventsForScenario(SCENARIO));
-        assertThrows(UnsupportedOperationException.class, () -> adapter.submitTask(SCENARIO, TASK));
+        assertEquals(List.of(submitted), adapter.eventsForRun(RUN));
+        assertThrows(UnsupportedOperationException.class, () -> adapter.submitTask(RUN, TASK));
     }
 
     @Test

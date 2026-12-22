@@ -3,6 +3,7 @@ package core.scenarios;
 import core.adapters.AdapterCapabilities;
 import core.adapters.SystemAdapter;
 import core.events.EventRecorder;
+import core.model.ScenarioRun;
 
 import java.util.Objects;
 
@@ -19,10 +20,10 @@ public final class DefaultScenarioExecution implements ScenarioExecution {
 
         AdapterCapabilities capabilities = Objects.requireNonNull(adapter.capabilities(), "adapter.capabilities()");
         EventRecorder recorder = new EventRecorder();
-        String id = scenario.scenarioId();
+        ScenarioRun run = ScenarioRun.start(scenario.scenarioId());
         if (scenario.isSupportedBy(capabilities)) {
-            scenario.action().perform(id, adapter, recorder);
+            scenario.action().perform(run, adapter, recorder);
         }
-        return scenario.evaluate(capabilities, recorder.eventsForScenario(id));
+        return scenario.evaluate(run, capabilities, recorder.eventsForRun(run));
     }
 }

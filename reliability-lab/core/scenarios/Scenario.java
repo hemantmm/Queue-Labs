@@ -8,6 +8,7 @@ import core.events.ReliabilityEvent;
 import core.invariants.Invariant;
 import core.invariants.InvariantResult;
 import core.invariants.InvariantStatus;
+import core.model.ScenarioRun;
 
 import java.util.List;
 import java.util.Objects;
@@ -43,29 +44,36 @@ public record Scenario(
     }
 
     /** A missing capability determines the verdict without invoking the evaluator or citing evidence. */
-    public ScenarioResult evaluate(AdapterCapabilities capabilities, List<ReliabilityEvent> history) {
+    public ScenarioResult evaluate(ScenarioRun run, AdapterCapabilities capabilities, List<ReliabilityEvent> history) {
+        Objects.requireNonNull(run, "run");
         Objects.requireNonNull(history, "history");
+        if (!scenarioId.equals(run.scenarioId())) {
+            throw new IllegalArgumentException("Run must belong to this scenario");
+        }
         if (!isSupportedBy(capabilities)) {
             List<Capability> missing = requiredCapabilities.stream()
                     .filter(capability -> !capabilities.supports(capability))
                     .sorted()
                     .toList();
-            return new ScenarioResult(scenarioId, List.of(), new InvariantResult(invariant,
+            return new ScenarioResult(run, List.of(), new InvariantResult(invariant,
                     InvariantStatus.UNSUPPORTED, "Missing required capabilities " + missing, List.of()));
         }
 
         List<ReliabilityEvent> snapshot = List.copyOf(history);
+        if (snapshot.stream().anyMatch(event -> !event.belongsTo(run))) {
+            throw new IllegalArgumentException("Evaluation requires evidence from a single run");
+        }
         InvariantResult result = evaluator.evaluate(snapshot, true);
         if (!invariant.equals(result.invariant())) {
             throw new IllegalStateException("Evaluator returned a result for a different invariant");
         }
-        return new ScenarioResult(scenarioId, snapshot, result);
+        return new ScenarioResult(run, snapshot, result);
     }
 
-    /** Interact with the supplied target and record observations for this run in recording order. */
+    /** Pass the same run to the adapter and record only observations attributable to it. */
     @FunctionalInterface
     public interface Action {
-        void perform(String scenarioId, SystemAdapter adapter, EventRecorder recorder) throws InterruptedException;
+        void perform(ScenarioRun run, SystemAdapter adapter, EventRecorder recorder) throws InterruptedException;
     }
 
     /**

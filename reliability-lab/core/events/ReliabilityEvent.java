@@ -2,6 +2,7 @@ package core.events;
 
 import core.model.Claim;
 import core.model.CompletionRequest;
+import core.model.ScenarioRun;
 import core.model.TaskDependency;
 import core.model.TaskHandle;
 import core.model.TaskSnapshot;
@@ -19,6 +20,8 @@ import java.util.UUID;
  * handling that request, as evidence separate from the reported outcome.
  * The optional completion request links these observations to the submitted proposal.
  * For a dependency declaration, the event task is the downstream task.
+ * Use the ScenarioRun factories at observation time. Scenario-only observations remain
+ * usable in standalone histories and cannot be attributed to any execution.
  */
 public record ReliabilityEvent(
         UUID eventId,
@@ -30,7 +33,8 @@ public record ReliabilityEvent(
         String detail,
         Optional<TaskSnapshot> taskSnapshot,
         Optional<CompletionRequest> completionRequest,
-        Optional<TaskDependency> dependency) {
+        Optional<TaskDependency> dependency,
+        Optional<UUID> executionId) {
     public ReliabilityEvent {
         Objects.requireNonNull(eventId, "eventId");
         Objects.requireNonNull(scenarioId, "scenarioId");
@@ -42,6 +46,7 @@ public record ReliabilityEvent(
         Objects.requireNonNull(taskSnapshot, "taskSnapshot");
         Objects.requireNonNull(completionRequest, "completionRequest");
         Objects.requireNonNull(dependency, "dependency");
+        Objects.requireNonNull(executionId, "executionId");
         if (scenarioId.isBlank()) {
             throw new IllegalArgumentException("scenarioId must not be blank");
         }
@@ -87,6 +92,45 @@ public record ReliabilityEvent(
                 default -> throw new IllegalArgumentException("A completion request requires a completion event");
             }
         }
+    }
+
+    public boolean belongsTo(ScenarioRun run) {
+        Objects.requireNonNull(run, "run");
+        return scenarioId.equals(run.scenarioId()) && run.executionId().equals(executionId.orElse(null));
+    }
+
+    public static ReliabilityEvent create(ScenarioRun run, EventType type, Instant timestamp,
+                                          Optional<TaskHandle> task, Optional<Claim> claim, String detail) {
+        return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), type, timestamp, task, claim, detail,
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.of(run.executionId()));
+    }
+
+    public static ReliabilityEvent create(ScenarioRun run, EventType type, Instant timestamp,
+                                          Optional<TaskHandle> task, Optional<Claim> claim, String detail,
+                                          TaskSnapshot snapshot) {
+        return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), type, timestamp, task, claim, detail,
+                Optional.of(snapshot), Optional.empty(), Optional.empty(), Optional.of(run.executionId()));
+    }
+
+    public static ReliabilityEvent completion(ScenarioRun run, EventType type, Instant timestamp, Claim claim,
+                                              CompletionRequest request, Optional<TaskSnapshot> snapshot, String detail) {
+        return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), type, timestamp, Optional.empty(),
+                Optional.of(claim), detail, snapshot, Optional.of(request), Optional.empty(), Optional.of(run.executionId()));
+    }
+
+    public static ReliabilityEvent dependencyDeclared(ScenarioRun run, Instant timestamp,
+                                                       TaskDependency dependency, String detail) {
+        return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), EventType.DEPENDENCY_DECLARED, timestamp,
+                Optional.of(dependency.downstream()), Optional.empty(), detail, Optional.empty(), Optional.empty(),
+                Optional.of(dependency), Optional.of(run.executionId()));
+    }
+
+    public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
+                            Optional<TaskHandle> task, Optional<Claim> claim, String detail,
+                            Optional<TaskSnapshot> taskSnapshot, Optional<CompletionRequest> completionRequest,
+                            Optional<TaskDependency> dependency) {
+        this(eventId, scenarioId, type, timestamp, task, claim, detail, taskSnapshot, completionRequest,
+                dependency, Optional.empty());
     }
 
     public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,

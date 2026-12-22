@@ -16,7 +16,7 @@ public record AdapterCapabilities(Set<Capability> supported) {
         TASK_OBSERVATION,
         /** Requires {@link SystemAdapter#awaitClaim}. */
         CLAIM_OBSERVATION,
-        /** Requires {@link SystemAdapter#eventsForScenario}. */
+        /** Requires {@link SystemAdapter#eventsForRun}. */
         EVIDENCE_COLLECTION,
 
         /** Exercise stale completions and observe receipt and disposition. */

@@ -1,6 +1,7 @@
 package core.events;
 
 import core.model.Claim;
+import core.model.ScenarioRun;
 import core.model.TaskHandle;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,6 +30,28 @@ class EventRecorderTest {
     private static final Instant TIMESTAMP = Instant.parse("2026-01-15T11:30:00Z");
 
     private final EventRecorder recorder = new EventRecorder();
+
+    @Test
+    void runQueryPreservesRecordingOrderAcrossInterleavedObservations() {
+        ScenarioRun run = ScenarioRun.start(SCENARIO_ID);
+        ScenarioRun other = ScenarioRun.start(SCENARIO_ID);
+        ReliabilityEvent first = ReliabilityEvent.create(run, EventType.TASK_SUBMITTED, TIMESTAMP,
+                Optional.of(TASK), Optional.empty(), "Submitted");
+        ReliabilityEvent last = ReliabilityEvent.create(run, EventType.WORKER_FAILED, TIMESTAMP.minusSeconds(1),
+                Optional.empty(), Optional.empty(), "Stopped");
+        recorder.record(first);
+        recorder.record(completionSubmitted(SCENARIO_ID, TASK, TIMESTAMP));
+        recorder.record(ReliabilityEvent.create(other, EventType.TASK_SUBMITTED, TIMESTAMP,
+                Optional.of(TASK), Optional.empty(), "Different execution"));
+        recorder.record(last);
+
+        List<ReliabilityEvent> events = recorder.eventsForRun(run);
+        assertEquals(List.of(first, last), events);
+        assertEquals(4, recorder.eventsForScenario(SCENARIO_ID).size());
+        assertTrue(recorder.eventsForRun(new ScenarioRun(OTHER_SCENARIO_ID, run.executionId())).isEmpty());
+        assertThrows(UnsupportedOperationException.class, events::clear);
+        assertThrows(NullPointerException.class, () -> recorder.eventsForRun(null));
+    }
 
     @Test
     void recordsTheSuppliedObservation() {

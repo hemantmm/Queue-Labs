@@ -1,5 +1,6 @@
 package core.events;
 
+import core.model.ScenarioRun;
 import core.model.TaskHandle;
 
 import java.util.ArrayList;
@@ -21,6 +22,13 @@ public final class EventRecorder {
         return List.copyOf(history);
     }
 
+    /** The history for a single execution, excluding observations with unknown provenance. */
+    public synchronized List<ReliabilityEvent> eventsForRun(ScenarioRun run) {
+        Objects.requireNonNull(run, "run");
+        return history.stream().filter(event -> event.belongsTo(run)).toList();
+    }
+
+    /** Scenario-wide history, including all runs and standalone observations. */
     public synchronized List<ReliabilityEvent> eventsForScenario(String scenarioId) {
         Objects.requireNonNull(scenarioId, "scenarioId");
         if (scenarioId.isBlank()) {

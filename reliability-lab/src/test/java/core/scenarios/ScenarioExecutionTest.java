@@ -10,6 +10,8 @@ import core.invariants.CurrentOwnerCompletionEvaluator;
 import core.invariants.InvariantResult;
 import core.invariants.SupersededHeartbeatEvaluator;
 import core.model.Claim;
+import core.model.OperationResult;
+import core.model.ScenarioRun;
 import core.model.TaskHandle;
 import org.junit.jupiter.api.Test;
 
@@ -18,9 +20,14 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
 import static core.adapters.AdapterCapabilities.Capability.OWNERSHIP_FENCING;
+import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
 import static core.events.EventType.CLAIM_ACQUIRED;
 import static core.events.EventType.COMPLETION_ACCEPTED;
 import static core.events.EventType.COMPLETION_RECEIVED;
@@ -33,6 +40,7 @@ import static core.invariants.InvariantStatus.PASS;
 import static core.invariants.InvariantStatus.UNSUPPORTED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -41,8 +49,8 @@ class ScenarioExecutionTest {
     private static final String ID = StaleWorkerCompletionScenario.ID;
     private static final String DESCRIPTION = "Check how the target handles a stale completion.";
     private static final Set<Capability> REQUIRED = Set.of(EVIDENCE_COLLECTION, OWNERSHIP_FENCING);
-    private static final Scenario.Action COLLECT = (id, adapter, recorder) ->
-            adapter.eventsForScenario(id).forEach(recorder::record);
+    private static final Scenario.Action COLLECT = (run, adapter, recorder) ->
+            adapter.eventsForRun(run).forEach(recorder::record);
     private static final Scenario.Evaluator EVALUATE = new CurrentOwnerCompletionEvaluator()::evaluate;
 
     private final ScenarioExecution execution = new DefaultScenarioExecution();
@@ -70,8 +78,8 @@ class ScenarioExecutionTest {
             }
 
             @Override
-            public List<ReliabilityEvent> eventsForScenario(String scenarioId) {
-                assertEquals(ID, scenarioId);
+            public List<ReliabilityEvent> eventsForRun(ScenarioRun run) {
+                assertEquals(ID, run.scenarioId());
                 evidenceReads++;
                 return List.of();
             }
@@ -87,47 +95,113 @@ class ScenarioExecutionTest {
 
     @Test
     void isolatesRepeatedRunsAndExcludesOtherScenariosBeforeEvaluation() throws InterruptedException {
-        List<ReliabilityEvent> expected = history(COMPLETION_REJECTED);
-        Scenario.Action record = (id, adapter, recorder) -> {
+        EventRecorder shared = new EventRecorder();
+        Scenario.Action record = (run, adapter, recorder) -> {
             assertTrue(recorder.events().isEmpty());
-            recorder.record(ReliabilityEvent.create("other", CLAIM_ACQUIRED, Instant.EPOCH,
-                    Optional.empty(), Optional.empty(), "Unrelated claim"));
-            expected.forEach(recorder::record);
+            shared.record(ReliabilityEvent.create(new ScenarioRun("other", run.executionId()), CLAIM_ACQUIRED,
+                    Instant.EPOCH, Optional.empty(), Optional.empty(), "Unrelated claim"));
+            shared.record(ReliabilityEvent.create(ID, CLAIM_ACQUIRED, Instant.EPOCH,
+                    Optional.empty(), Optional.empty(), "Unknown execution"));
+            history(run, new TaskHandle("task-1"), COMPLETION_REJECTED).forEach(shared::record);
+            shared.events().forEach(recorder::record);
         };
         Scenario scenario = new Scenario(ID, DESCRIPTION, Set.of(OWNERSHIP_FENCING), record, INVARIANT,
                 (history, supported) -> {
-                    assertEquals(expected, history);
+                    assertEquals(5, history.size());
                     return EVALUATE.evaluate(history, supported);
                 });
         SystemAdapter adapter = () -> new AdapterCapabilities(Set.of(OWNERSHIP_FENCING));
 
-        assertEquals(expected, execution.execute(scenario, adapter).events());
-        assertEquals(expected, execution.execute(scenario, adapter).events());
+        ScenarioResult first = execution.execute(scenario, adapter);
+        ScenarioResult second = execution.execute(scenario, adapter);
+
+        assertNotEquals(first.executionId(), second.executionId());
+        assertEquals(shared.eventsForRun(first.run()), first.events());
+        assertEquals(shared.eventsForRun(second.run()), second.events());
+        assertEquals(PASS, first.invariantResult().status());
+        assertEquals(PASS, second.invariantResult().status());
     }
 
     @Test
     void sameScenarioAndEvaluatorUseEachAdaptersOwnEvidenceInRecordingOrder() throws InterruptedException {
-        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, EVALUATE);
-        List<ReliabilityEvent> rejected = history(COMPLETION_REJECTED);
-        List<ReliabilityEvent> accepted = history(COMPLETION_ACCEPTED);
+        Scenario scenario = submittingScenario(COLLECT);
+        Target rejecting = new Target(COMPLETION_REJECTED);
+        Target accepting = new Target(COMPLETION_ACCEPTED);
 
-        ScenarioResult first = execution.execute(scenario, target(rejected));
-        ScenarioResult second = execution.execute(scenario, target(accepted));
+        ScenarioResult first = execution.execute(scenario, rejecting);
+        ScenarioResult second = execution.execute(scenario, accepting);
 
         assertEquals(ID, first.scenarioId());
         assertEquals(INVARIANT, first.invariantResult().invariant());
         assertEquals(PASS, first.invariantResult().status());
-        assertEquals(rejected, first.events());
-        assertEquals(rejected.stream().map(ReliabilityEvent::eventId).toList(),
+        assertEquals(rejecting.observations.events(), first.events());
+        assertEquals(first.events().stream().map(ReliabilityEvent::eventId).toList(),
                 first.invariantResult().evidenceEventIds());
         assertEquals(FAIL, second.invariantResult().status());
-        assertEquals(accepted, second.events());
+        assertEquals(accepting.observations.events(), second.events());
+    }
+
+    @Test
+    void delayedEvidenceFromAnEarlierExecutionCannotSupplyAMissingVerdict() throws InterruptedException {
+        Target adapter = new Target(COMPLETION_ACCEPTED);
+        ScenarioResult previous = execution.execute(submittingScenario(COLLECT), adapter);
+        assertEquals(FAIL, previous.invariantResult().status());
+
+        Scenario later = new Scenario(ID, DESCRIPTION, REQUIRED,
+                (run, target, recorder) -> previous.events().forEach(recorder::record), INVARIANT, EVALUATE);
+        ScenarioResult result = execution.execute(later, adapter);
+
+        assertNotEquals(previous.executionId(), result.executionId());
+        assertTrue(result.events().isEmpty());
+        assertTrue(result.invariantResult().evidenceEventIds().isEmpty());
+        assertEquals(INCONCLUSIVE, result.invariantResult().status());
+    }
+
+    @Test
+    void concurrentRunsOnOneAdapterKeepOppositeVerdictsAndCitationsSeparate() throws Exception {
+        Target target = new Target(COMPLETION_ACCEPTED, COMPLETION_REJECTED);
+        CountDownLatch submitted = new CountDownLatch(2);
+        Scenario scenario = submittingScenario((run, adapter, recorder) -> {
+            submitted.countDown();
+            assertTrue(submitted.await(5, TimeUnit.SECONDS));
+            COLLECT.perform(run, adapter, recorder);
+        });
+
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> execution.execute(scenario, target));
+            var b = pool.submit(() -> execution.execute(scenario, target));
+            ScenarioResult first = a.get(10, TimeUnit.SECONDS);
+            ScenarioResult second = b.get(10, TimeUnit.SECONDS);
+
+            assertNotEquals(first.executionId(), second.executionId());
+            assertEquals(Set.of(PASS, FAIL), Set.of(first.invariantResult().status(), second.invariantResult().status()));
+            assertEquals(10, target.observations.eventsForScenario(ID).size());
+            for (ScenarioResult result : List.of(first, second)) {
+                assertEquals(5, result.events().size());
+                assertEquals(target.observations.eventsForRun(result.run()), result.events());
+                assertEquals(result.events().stream().map(ReliabilityEvent::eventId).toList(),
+                        result.invariantResult().evidenceEventIds());
+            }
+        }
+    }
+
+    @Test
+    void directEvaluationRejectsMismatchedEvidenceBeforeCallingTheEvaluator() {
+        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT,
+                (events, supported) -> fail("Foreign evidence reached the evaluator"));
+        ScenarioRun run = ScenarioRun.start(ID);
+        AdapterCapabilities capabilities = new AdapterCapabilities(REQUIRED);
+        List<ReliabilityEvent> foreign = history(ScenarioRun.start(ID), new TaskHandle("task"), COMPLETION_ACCEPTED);
+
+        assertThrows(IllegalArgumentException.class, () -> scenario.evaluate(run, capabilities, foreign));
+        assertThrows(IllegalArgumentException.class,
+                () -> scenario.evaluate(new ScenarioRun("other", run.executionId()), capabilities, List.of()));
     }
 
     @Test
     void missingCapabilitySkipsActionAndEvaluator() throws InterruptedException {
         Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED,
-                (id, adapter, recorder) -> fail("Unsupported action ran"), INVARIANT,
+                (run, adapter, recorder) -> fail("Unsupported action ran"), INVARIANT,
                 (history, supported) -> fail("Unsupported experiment was evaluated"));
         SystemAdapter adapter = () -> new AdapterCapabilities(Set.of(OWNERSHIP_FENCING));
 
@@ -135,6 +209,8 @@ class ScenarioExecutionTest {
 
         assertEquals(UNSUPPORTED, result.invariantResult().status());
         assertTrue(result.invariantResult().explanation().contains(EVIDENCE_COLLECTION.name()));
+        assertEquals(ID, result.scenarioId());
+        assertNotEquals(result.executionId(), execution.execute(scenario, adapter).executionId());
         assertTrue(result.events().isEmpty());
     }
 
@@ -157,7 +233,7 @@ class ScenarioExecutionTest {
     @Test
     void supportedRunWithoutObservationsIsInconclusive() throws InterruptedException {
         Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, EVALUATE);
-        ScenarioResult result = execution.execute(scenario, target(List.of()));
+        ScenarioResult result = execution.execute(scenario, new Target(COMPLETION_REJECTED));
 
         assertEquals(INCONCLUSIVE, result.invariantResult().status());
         assertTrue(result.events().isEmpty());
@@ -168,16 +244,17 @@ class ScenarioExecutionTest {
         Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT,
                 new SupersededHeartbeatEvaluator()::evaluate);
 
-        assertThrows(IllegalStateException.class, () -> scenario.evaluate(new AdapterCapabilities(REQUIRED), List.of()));
+        assertThrows(IllegalStateException.class, () -> scenario.evaluate(ScenarioRun.start(ID),
+                new AdapterCapabilities(REQUIRED), List.of()));
     }
 
     @Test
     void interruptionPropagatesWithoutEvaluation() {
         Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED,
-                (id, adapter, recorder) -> { throw new InterruptedException(); }, INVARIANT,
+                (run, adapter, recorder) -> { throw new InterruptedException(); }, INVARIANT,
                 (history, supported) -> fail("Interrupted run was evaluated"));
 
-        assertThrows(InterruptedException.class, () -> execution.execute(scenario, target(List.of())));
+        assertThrows(InterruptedException.class, () -> execution.execute(scenario, new Target(COMPLETION_REJECTED)));
     }
 
     @Test
@@ -208,33 +285,51 @@ class ScenarioExecutionTest {
         assertThrows(IllegalArgumentException.class, () -> new Scenario(ID, "\t", REQUIRED, COLLECT, INVARIANT, EVALUATE));
     }
 
-    private static SystemAdapter target(List<ReliabilityEvent> events) {
-        EventRecorder observations = new EventRecorder();
-        events.forEach(observations::record);
-        return new SystemAdapter() {
-            @Override
-            public AdapterCapabilities capabilities() {
-                return new AdapterCapabilities(REQUIRED);
-            }
-
-            @Override
-            public List<ReliabilityEvent> eventsForScenario(String scenarioId) {
-                return observations.eventsForScenario(scenarioId);
-            }
-        };
+    private static Scenario submittingScenario(Scenario.Action collect) {
+        return new Scenario(ID, DESCRIPTION, Set.of(TASK_SUBMISSION, EVIDENCE_COLLECTION, OWNERSHIP_FENCING),
+                (run, adapter, recorder) -> {
+                    adapter.submitTask(run, new TaskHandle(run.executionId().toString()));
+                    collect.perform(run, adapter, recorder);
+                }, INVARIANT, EVALUATE);
     }
 
-    private static List<ReliabilityEvent> history(EventType outcome) {
-        TaskHandle task = new TaskHandle("task-1");
+    private static final class Target implements SystemAdapter {
+        private final EventRecorder observations = new EventRecorder();
+        private final AtomicInteger submissions = new AtomicInteger();
+        private final List<EventType> outcomes;
+
+        Target(EventType... outcomes) {
+            this.outcomes = List.of(outcomes);
+        }
+
+        @Override
+        public AdapterCapabilities capabilities() {
+            return new AdapterCapabilities(Set.of(TASK_SUBMISSION, EVIDENCE_COLLECTION, OWNERSHIP_FENCING));
+        }
+
+        @Override
+        public OperationResult submitTask(ScenarioRun run, TaskHandle task) {
+            EventType outcome = outcomes.get(submissions.getAndIncrement());
+            history(run, task, outcome).forEach(observations::record);
+            return new OperationResult(OperationResult.Outcome.ACCEPTED, Optional.empty());
+        }
+
+        @Override
+        public List<ReliabilityEvent> eventsForRun(ScenarioRun run) {
+            return observations.eventsForRun(run);
+        }
+    }
+
+    private static List<ReliabilityEvent> history(ScenarioRun run, TaskHandle task, EventType outcome) {
         Claim original = new Claim(task, "grant-1", "worker-a", 0);
         Claim replacement = new Claim(task, "grant-2", "worker-b", 1);
-        return List.of(event(CLAIM_ACQUIRED, original, 5), event(OWNERSHIP_REVOKED, original, 4),
-                event(CLAIM_ACQUIRED, replacement, 3), event(COMPLETION_RECEIVED, original, 2),
-                event(outcome, original, 1));
+        return List.of(event(run, CLAIM_ACQUIRED, original, 5), event(run, OWNERSHIP_REVOKED, original, 4),
+                event(run, CLAIM_ACQUIRED, replacement, 3), event(run, COMPLETION_RECEIVED, original, 2),
+                event(run, outcome, original, 1));
     }
 
-    private static ReliabilityEvent event(EventType type, Claim claim, int second) {
-        return ReliabilityEvent.create(ID, type, Instant.ofEpochSecond(second),
+    private static ReliabilityEvent event(ScenarioRun run, EventType type, Claim claim, int second) {
+        return ReliabilityEvent.create(run, type, Instant.ofEpochSecond(second),
                 Optional.empty(), Optional.of(claim), type.name());
     }
 }

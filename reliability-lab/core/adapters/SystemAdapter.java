@@ -4,6 +4,7 @@ import core.adapters.AdapterCapabilities.Capability;
 import core.events.ReliabilityEvent;
 import core.model.Claim;
 import core.model.OperationResult;
+import core.model.ScenarioRun;
 import core.model.TaskHandle;
 import core.model.TaskSnapshot;
 
@@ -27,18 +28,19 @@ import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
  * UnsupportedOperationException for an unadvertised operation.
  *
  * Overrides must apply the same argument checks before checking support or contacting
- * the target. Null arguments cause NullPointerException. Blank scenario IDs and
- * nonpositive timeouts cause IllegalArgumentException.
+ * the target. Null arguments cause NullPointerException. Nonpositive timeouts
+ * cause IllegalArgumentException.
  */
 public interface SystemAdapter {
     AdapterCapabilities capabilities();
 
     /**
-     * Submit the scenario's configured work and associate its execution with the supplied
-     * framework handle. Report an indeterminate outcome if acceptance cannot be confirmed.
+     * Associate the supplied run and task handle with the target work at submission.
+     * Preserve this association for later observations, even for concurrent executions.
+     * Report an indeterminate outcome if acceptance cannot be confirmed.
      */
-    default OperationResult submitTask(String scenarioId, TaskHandle task) {
-        validateScenarioId(scenarioId);
+    default OperationResult submitTask(ScenarioRun run, TaskHandle task) {
+        Objects.requireNonNull(run, "run");
         Objects.requireNonNull(task, "task");
         throw missingOperation(TASK_SUBMISSION);
     }
@@ -62,17 +64,14 @@ public interface SystemAdapter {
         throw missingOperation(CLAIM_OBSERVATION);
     }
 
-    /** Return an immutable snapshot of scenario evidence in recording order with stable event IDs. */
-    default List<ReliabilityEvent> eventsForScenario(String scenarioId) {
-        validateScenarioId(scenarioId);
+    /**
+     * Return an immutable snapshot of this run's observations in recording order with stable
+     * event IDs. Include only events independently attributable to the supplied run.
+     * Never stamp a historical observation with the run ID from the query.
+     */
+    default List<ReliabilityEvent> eventsForRun(ScenarioRun run) {
+        Objects.requireNonNull(run, "run");
         throw missingOperation(EVIDENCE_COLLECTION);
-    }
-
-    private static void validateScenarioId(String scenarioId) {
-        Objects.requireNonNull(scenarioId, "scenarioId");
-        if (scenarioId.isBlank()) {
-            throw new IllegalArgumentException("scenarioId must not be blank");
-        }
     }
 
     private RuntimeException missingOperation(Capability capability) {

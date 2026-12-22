@@ -2,6 +2,7 @@ package core.events;
 
 import core.model.Claim;
 import core.model.CompletionRequest;
+import core.model.ScenarioRun;
 import core.model.TaskDependency;
 import core.model.TaskHandle;
 import core.model.TaskSnapshot;
@@ -11,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,12 +33,38 @@ class ReliabilityEventTest {
     private final Claim claim = new Claim(task, "grant-41", "worker-1", 0);
 
     @Test
+    void runAwareFactoriesPreserveExecutionAndPayloads() {
+        ScenarioRun run = ScenarioRun.start(SCENARIO_ID);
+        TaskSnapshot snapshot = new TaskSnapshot(task, TaskState.SUCCEEDED, Optional.empty(), Map.of(), Optional.empty());
+        CompletionRequest request = new CompletionRequest(UUID.randomUUID(), snapshot);
+        TaskDependency dependency = new TaskDependency(task, new TaskHandle("upstream"), 1);
+        ReliabilityEvent acquired = ReliabilityEvent.create(run, TYPE, TIMESTAMP,
+                Optional.empty(), Optional.of(claim), DETAIL);
+        ReliabilityEvent observed = ReliabilityEvent.create(run, EventType.TASK_SNAPSHOT_OBSERVED, TIMESTAMP,
+                Optional.empty(), Optional.empty(), "Stored state", snapshot);
+        ReliabilityEvent completion = ReliabilityEvent.completion(run, EventType.COMPLETION_ACCEPTED, TIMESTAMP,
+                claim, request, Optional.of(snapshot), "Accepted");
+        ReliabilityEvent declared = ReliabilityEvent.dependencyDeclared(run, TIMESTAMP, dependency, "Prerequisite");
+
+        for (ReliabilityEvent event : List.of(acquired, observed, completion, declared)) {
+            assertTrue(event.belongsTo(run));
+            assertEquals(Optional.of(run.executionId()), event.executionId());
+            assertEquals(Optional.of(task), event.task());
+        }
+        assertEquals(Optional.of(snapshot), observed.taskSnapshot());
+        assertEquals(Optional.of(snapshot), completion.taskSnapshot());
+        assertEquals(Optional.of(request), completion.completionRequest());
+        assertEquals(Optional.of(dependency), declared.dependency());
+    }
+
+    @Test
     void preservesAllRecordedFields() {
         ReliabilityEvent event = new ReliabilityEvent(EVENT_ID, SCENARIO_ID, TYPE, TIMESTAMP,
                 Optional.of(new TaskHandle("task-1")), Optional.of(claim), DETAIL);
 
         assertEquals(EVENT_ID, event.eventId());
         assertEquals(SCENARIO_ID, event.scenarioId());
+        assertTrue(event.executionId().isEmpty());
         assertEquals(TYPE, event.type());
         assertEquals(TIMESTAMP, event.timestamp());
         assertEquals(Optional.of(task), event.task());
