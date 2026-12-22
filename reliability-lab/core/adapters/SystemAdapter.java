@@ -21,7 +21,8 @@ import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
 /**
  * Boundary between a scenario and an execution system. Adapters keep native identifiers
  * private and translate states, ownership grants and attempt numbers into core models.
- * Each task handle identifies one execution for the lifetime of this adapter.
+ * A task is identified by the pair (run, task). Concurrent runs may reuse the
+ * same handle. All observations must be resolved within the supplied run.
  *
  * Adapters must override every operation they advertise. A valid call to an inherited
  * default throws IllegalStateException for an advertised operation and
@@ -45,17 +46,20 @@ public interface SystemAdapter {
         throw missingOperation(TASK_SUBMISSION);
     }
 
-    /** Return the observed state and stored data for this task. */
-    default TaskSnapshot observeTask(TaskHandle task) {
+    /** Return the observed state and stored data for this task in the supplied run. */
+    default TaskSnapshot observeTask(ScenarioRun run, TaskHandle task) {
+        Objects.requireNonNull(run, "run");
         Objects.requireNonNull(task, "task");
         throw missingOperation(TASK_OBSERVATION);
     }
 
     /**
-     * Wait up to a positive timeout for an active claim. Empty means the wait expired.
+     * Wait up to a positive timeout for an active claim on this run's task.
+     * A claim in another run cannot satisfy the wait. Empty means the wait expired.
      * A new grant needs a distinct ownership ID even when worker and attempt are reused.
      */
-    default Optional<Claim> awaitClaim(TaskHandle task, Duration timeout) throws InterruptedException {
+    default Optional<Claim> awaitClaim(ScenarioRun run, TaskHandle task, Duration timeout) throws InterruptedException {
+        Objects.requireNonNull(run, "run");
         Objects.requireNonNull(task, "task");
         Objects.requireNonNull(timeout, "timeout");
         if (!timeout.isPositive()) {

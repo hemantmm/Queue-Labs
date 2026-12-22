@@ -39,17 +39,17 @@ class SystemAdapterTest {
         SystemAdapter adapter = defaultsWith();
 
         assertThrows(UnsupportedOperationException.class, () -> adapter.submitTask(RUN, TASK));
-        assertThrows(UnsupportedOperationException.class, () -> adapter.observeTask(TASK));
-        assertThrows(UnsupportedOperationException.class, () -> adapter.awaitClaim(TASK, Duration.ofSeconds(1)));
+        assertThrows(UnsupportedOperationException.class, () -> adapter.observeTask(RUN, TASK));
+        assertThrows(UnsupportedOperationException.class, () -> adapter.awaitClaim(RUN, TASK, Duration.ofSeconds(1)));
         assertThrows(UnsupportedOperationException.class, () -> adapter.eventsForRun(RUN));
     }
 
     @Test
     void advertisingAnOperationRequiresOverridingItsDefault() {
         assertThrows(IllegalStateException.class, () -> defaultsWith(TASK_SUBMISSION).submitTask(RUN, TASK));
-        assertThrows(IllegalStateException.class, () -> defaultsWith(TASK_OBSERVATION).observeTask(TASK));
+        assertThrows(IllegalStateException.class, () -> defaultsWith(TASK_OBSERVATION).observeTask(RUN, TASK));
         assertThrows(IllegalStateException.class,
-                () -> defaultsWith(CLAIM_OBSERVATION).awaitClaim(TASK, Duration.ofSeconds(1)));
+                () -> defaultsWith(CLAIM_OBSERVATION).awaitClaim(RUN, TASK, Duration.ofSeconds(1)));
         assertThrows(IllegalStateException.class, () -> defaultsWith(EVIDENCE_COLLECTION).eventsForRun(RUN));
     }
 
@@ -59,9 +59,11 @@ class SystemAdapterTest {
 
         assertThrows(NullPointerException.class, () -> adapter.submitTask(null, TASK));
         assertThrows(NullPointerException.class, () -> adapter.submitTask(RUN, null));
-        assertThrows(NullPointerException.class, () -> adapter.observeTask(null));
-        assertThrows(NullPointerException.class, () -> adapter.awaitClaim(null, Duration.ofSeconds(1)));
-        assertThrows(NullPointerException.class, () -> adapter.awaitClaim(TASK, null));
+        assertThrows(NullPointerException.class, () -> adapter.observeTask(null, TASK));
+        assertThrows(NullPointerException.class, () -> adapter.observeTask(RUN, null));
+        assertThrows(NullPointerException.class, () -> adapter.awaitClaim(null, TASK, Duration.ofSeconds(1)));
+        assertThrows(NullPointerException.class, () -> adapter.awaitClaim(RUN, null, Duration.ofSeconds(1)));
+        assertThrows(NullPointerException.class, () -> adapter.awaitClaim(RUN, TASK, null));
         assertThrows(NullPointerException.class, () -> adapter.eventsForRun(null));
     }
 
@@ -69,10 +71,11 @@ class SystemAdapterTest {
     void requiresAStrictlyPositiveClaimTimeout() {
         SystemAdapter adapter = defaultsWith();
 
-        assertThrows(IllegalArgumentException.class, () -> adapter.awaitClaim(TASK, Duration.ZERO));
-        assertThrows(IllegalArgumentException.class, () -> adapter.awaitClaim(TASK, Duration.ofNanos(-1)));
-        assertThrows(UnsupportedOperationException.class, () -> adapter.awaitClaim(TASK, Duration.ofNanos(1)));
-        assertThrows(IllegalArgumentException.class, () -> defaultsWith(CLAIM_OBSERVATION).awaitClaim(TASK, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> adapter.awaitClaim(RUN, TASK, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> adapter.awaitClaim(RUN, TASK, Duration.ofNanos(-1)));
+        assertThrows(UnsupportedOperationException.class, () -> adapter.awaitClaim(RUN, TASK, Duration.ofNanos(1)));
+        assertThrows(IllegalArgumentException.class,
+                () -> defaultsWith(CLAIM_OBSERVATION).awaitClaim(RUN, TASK, Duration.ZERO));
     }
 
     @Test

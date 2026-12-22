@@ -13,20 +13,27 @@ import core.model.Claim;
 import core.model.OperationResult;
 import core.model.ScenarioRun;
 import core.model.TaskHandle;
+import core.model.TaskSnapshot;
+import core.model.TaskState;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
 import static core.adapters.AdapterCapabilities.Capability.OWNERSHIP_FENCING;
+import static core.adapters.AdapterCapabilities.Capability.TASK_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
 import static core.events.EventType.CLAIM_ACQUIRED;
 import static core.events.EventType.COMPLETION_ACCEPTED;
@@ -167,21 +174,53 @@ class ScenarioExecutionTest {
             COLLECT.perform(run, adapter, recorder);
         });
 
+        List<ScenarioResult> results = executeConcurrently(scenario, target);
+        assertEquals(10, target.observations.eventsForScenario(ID).size());
+        for (ScenarioResult result : results) {
+            assertEquals(5, result.events().size());
+            assertEquals(target.observations.eventsForRun(result.run()), result.events());
+            assertEquals(result.events().stream().map(ReliabilityEvent::eventId).toList(),
+                    result.invariantResult().evidenceEventIds());
+        }
+    }
+
+    @Test
+    void concurrentRunsCanObserveTheSameHandleWithoutSharingStateOrClaims() throws Exception {
+        TaskHandle task = new TaskHandle("shared-task");
+        Target target = new Target(COMPLETION_ACCEPTED, COMPLETION_REJECTED);
+        CountDownLatch submitted = new CountDownLatch(2);
+        Scenario scenario = new Scenario(ID, DESCRIPTION, Set.of(TASK_SUBMISSION, TASK_OBSERVATION,
+                CLAIM_OBSERVATION, EVIDENCE_COLLECTION, OWNERSHIP_FENCING), (run, adapter, recorder) -> {
+            adapter.submitTask(run, task);
+            submitted.countDown();
+            assertTrue(submitted.await(5, TimeUnit.SECONDS));
+
+            COLLECT.perform(run, adapter, recorder);
+            TaskSnapshot state = adapter.observeTask(run, task);
+            Optional<Claim> claim = adapter.awaitClaim(run, task, Duration.ofMillis(1));
+            assertEquals(task, state.task());
+            assertEquals(state.activeClaim(), claim);
+            if (recorder.events().getLast().type() == COMPLETION_REJECTED) {
+                assertEquals(TaskState.RUNNING, state.state());
+                assertEquals(Optional.of(replacementClaim(task)), claim);
+            } else {
+                assertEquals(TaskState.SUCCEEDED, state.state());
+                assertTrue(claim.isEmpty());
+            }
+        }, INVARIANT, EVALUATE);
+
+        executeConcurrently(scenario, target);
+    }
+
+    private List<ScenarioResult> executeConcurrently(Scenario scenario, Target target) throws Exception {
         try (var pool = Executors.newFixedThreadPool(2)) {
             var a = pool.submit(() -> execution.execute(scenario, target));
             var b = pool.submit(() -> execution.execute(scenario, target));
             ScenarioResult first = a.get(10, TimeUnit.SECONDS);
             ScenarioResult second = b.get(10, TimeUnit.SECONDS);
-
             assertNotEquals(first.executionId(), second.executionId());
             assertEquals(Set.of(PASS, FAIL), Set.of(first.invariantResult().status(), second.invariantResult().status()));
-            assertEquals(10, target.observations.eventsForScenario(ID).size());
-            for (ScenarioResult result : List.of(first, second)) {
-                assertEquals(5, result.events().size());
-                assertEquals(target.observations.eventsForRun(result.run()), result.events());
-                assertEquals(result.events().stream().map(ReliabilityEvent::eventId).toList(),
-                        result.invariantResult().evidenceEventIds());
-            }
+            return List.of(first, second);
         }
     }
 
@@ -294,7 +333,10 @@ class ScenarioExecutionTest {
     }
 
     private static final class Target implements SystemAdapter {
+        private record RunTask(ScenarioRun run, TaskHandle task) {}
+
         private final EventRecorder observations = new EventRecorder();
+        private final Map<RunTask, TaskSnapshot> states = new ConcurrentHashMap<>();
         private final AtomicInteger submissions = new AtomicInteger();
         private final List<EventType> outcomes;
 
@@ -304,14 +346,29 @@ class ScenarioExecutionTest {
 
         @Override
         public AdapterCapabilities capabilities() {
-            return new AdapterCapabilities(Set.of(TASK_SUBMISSION, EVIDENCE_COLLECTION, OWNERSHIP_FENCING));
+            return new AdapterCapabilities(Set.of(TASK_SUBMISSION, TASK_OBSERVATION, CLAIM_OBSERVATION,
+                    EVIDENCE_COLLECTION, OWNERSHIP_FENCING));
         }
 
         @Override
         public OperationResult submitTask(ScenarioRun run, TaskHandle task) {
             EventType outcome = outcomes.get(submissions.getAndIncrement());
             history(run, task, outcome).forEach(observations::record);
+            TaskSnapshot snapshot = outcome == COMPLETION_REJECTED
+                    ? new TaskSnapshot(task, TaskState.RUNNING, Optional.of(replacementClaim(task)), Map.of(), Optional.empty())
+                    : new TaskSnapshot(task, TaskState.SUCCEEDED, Optional.empty(), Map.of(), Optional.empty());
+            states.put(new RunTask(run, task), snapshot);
             return new OperationResult(OperationResult.Outcome.ACCEPTED, Optional.empty());
+        }
+
+        @Override
+        public TaskSnapshot observeTask(ScenarioRun run, TaskHandle task) {
+            return states.get(new RunTask(run, task));
+        }
+
+        @Override
+        public Optional<Claim> awaitClaim(ScenarioRun run, TaskHandle task, Duration timeout) {
+            return observeTask(run, task).activeClaim();
         }
 
         @Override
@@ -320,9 +377,13 @@ class ScenarioExecutionTest {
         }
     }
 
+    private static Claim replacementClaim(TaskHandle task) {
+        return new Claim(task, "grant-2", "worker-b", 1);
+    }
+
     private static List<ReliabilityEvent> history(ScenarioRun run, TaskHandle task, EventType outcome) {
         Claim original = new Claim(task, "grant-1", "worker-a", 0);
-        Claim replacement = new Claim(task, "grant-2", "worker-b", 1);
+        Claim replacement = replacementClaim(task);
         return List.of(event(run, CLAIM_ACQUIRED, original, 5), event(run, OWNERSHIP_REVOKED, original, 4),
                 event(run, CLAIM_ACQUIRED, replacement, 3), event(run, COMPLETION_RECEIVED, original, 2),
                 event(run, outcome, original, 1));
