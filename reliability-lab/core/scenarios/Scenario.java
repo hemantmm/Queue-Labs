@@ -5,7 +5,9 @@ import core.adapters.AdapterCapabilities.Capability;
 import core.adapters.SystemAdapter;
 import core.events.EventRecorder;
 import core.events.ReliabilityEvent;
+import core.invariants.Invariant;
 import core.invariants.InvariantResult;
+import core.invariants.InvariantStatus;
 
 import java.util.List;
 import java.util.Objects;
@@ -17,12 +19,14 @@ public record Scenario(
         String description,
         Set<Capability> requiredCapabilities,
         Action action,
+        Invariant invariant,
         Evaluator evaluator) {
     public Scenario {
         Objects.requireNonNull(scenarioId, "scenarioId");
         Objects.requireNonNull(description, "description");
         requiredCapabilities = Set.copyOf(requiredCapabilities);
         Objects.requireNonNull(action, "action");
+        Objects.requireNonNull(invariant, "invariant");
         Objects.requireNonNull(evaluator, "evaluator");
         if (scenarioId.isBlank()) {
             throw new IllegalArgumentException("scenarioId must not be blank");
@@ -38,6 +42,26 @@ public record Scenario(
         return capabilities.supported().containsAll(requiredCapabilities);
     }
 
+    /** A missing capability determines the verdict without invoking the evaluator or citing evidence. */
+    public ScenarioResult evaluate(AdapterCapabilities capabilities, List<ReliabilityEvent> history) {
+        Objects.requireNonNull(history, "history");
+        if (!isSupportedBy(capabilities)) {
+            List<Capability> missing = requiredCapabilities.stream()
+                    .filter(capability -> !capabilities.supports(capability))
+                    .sorted()
+                    .toList();
+            return new ScenarioResult(scenarioId, List.of(), new InvariantResult(invariant,
+                    InvariantStatus.UNSUPPORTED, "Missing required capabilities " + missing, List.of()));
+        }
+
+        List<ReliabilityEvent> snapshot = List.copyOf(history);
+        InvariantResult result = evaluator.evaluate(snapshot, true);
+        if (!invariant.equals(result.invariant())) {
+            throw new IllegalStateException("Evaluator returned a result for a different invariant");
+        }
+        return new ScenarioResult(scenarioId, snapshot, result);
+    }
+
     /** Interact with the supplied target and record observations for this run in recording order. */
     @FunctionalInterface
     public interface Action {
@@ -45,8 +69,8 @@ public record Scenario(
     }
 
     /**
-     * Evaluate an immutable snapshot of this run's observations. A missing required capability
-     * yields UNSUPPORTED. Incomplete evidence on a supported target can yield INCONCLUSIVE.
+     * Evaluate an immutable snapshot of this run's observations. Scenario evaluation calls
+     * this only with supported=true. The flag allows existing evaluator method references.
      * Evaluators needing additional inputs such as a deadline can bind them in a lambda.
      */
     @FunctionalInterface

@@ -6,12 +6,12 @@ import core.adapters.SystemAdapter;
 @FunctionalInterface
 public interface ScenarioExecution {
     /**
-     * Check the scenario's requirements against the adapter before performing any action.
-     * If unsupported, skip the action and evaluate an empty history with supported=false.
+     * Check the scenario's requirements against a snapshot of the adapter's capabilities.
+     * If unsupported, skip the action and pass an empty history to {@link Scenario#evaluate}.
      *
      * Otherwise, supply the scenario ID, adapter and a fresh recorder to the action.
-     * Evaluate only this run's scenario events in recording order with supported=true,
-     * even if no events were observed. Return the same snapshot with the evaluator's verdict.
+     * In both cases return the result of {@link Scenario#evaluate} with the same capabilities
+     * and only this run's scenario events in recording order, even if no events were observed.
      * Propagate interruption without issuing a verdict for the interrupted run.
      */
     ScenarioResult execute(Scenario scenario, SystemAdapter adapter) throws InterruptedException;

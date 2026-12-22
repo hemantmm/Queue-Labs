@@ -7,6 +7,8 @@ import core.events.EventRecorder;
 import core.events.EventType;
 import core.events.ReliabilityEvent;
 import core.invariants.CurrentOwnerCompletionEvaluator;
+import core.invariants.InvariantResult;
+import core.invariants.SupersededHeartbeatEvaluator;
 import core.model.Claim;
 import core.model.TaskHandle;
 import org.junit.jupiter.api.Test;
@@ -24,6 +26,7 @@ import static core.events.EventType.COMPLETION_ACCEPTED;
 import static core.events.EventType.COMPLETION_RECEIVED;
 import static core.events.EventType.COMPLETION_REJECTED;
 import static core.events.EventType.OWNERSHIP_REVOKED;
+import static core.invariants.CurrentOwnerCompletionEvaluator.INVARIANT;
 import static core.invariants.InvariantStatus.FAIL;
 import static core.invariants.InvariantStatus.INCONCLUSIVE;
 import static core.invariants.InvariantStatus.PASS;
@@ -44,18 +47,18 @@ class ScenarioExecutionTest {
 
     // Test-only example of the execution contract.
     private final ScenarioExecution execution = (scenario, adapter) -> {
-        boolean supported = scenario.isSupportedBy(adapter.capabilities());
+        AdapterCapabilities capabilities = adapter.capabilities();
         EventRecorder recorder = new EventRecorder();
-        if (supported) {
+        if (scenario.isSupportedBy(capabilities)) {
             scenario.action().perform(scenario.scenarioId(), adapter, recorder);
         }
         List<ReliabilityEvent> history = recorder.eventsForScenario(scenario.scenarioId());
-        return new ScenarioResult(scenario.scenarioId(), history, scenario.evaluator().evaluate(history, supported));
+        return scenario.evaluate(capabilities, history);
     };
 
     @Test
     void sameScenarioAndEvaluatorUseEachAdaptersOwnEvidenceInRecordingOrder() throws InterruptedException {
-        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, EVALUATE);
+        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, EVALUATE);
         List<ReliabilityEvent> rejected = history(COMPLETION_REJECTED);
         List<ReliabilityEvent> accepted = history(COMPLETION_ACCEPTED);
 
@@ -63,7 +66,7 @@ class ScenarioExecutionTest {
         ScenarioResult second = execution.execute(scenario, target(accepted));
 
         assertEquals(ID, first.scenarioId());
-        assertEquals(CurrentOwnerCompletionEvaluator.INVARIANT, first.invariantResult().invariant());
+        assertEquals(INVARIANT, first.invariantResult().invariant());
         assertEquals(PASS, first.invariantResult().status());
         assertEquals(rejected, first.events());
         assertEquals(rejected.stream().map(ReliabilityEvent::eventId).toList(),
@@ -73,20 +76,38 @@ class ScenarioExecutionTest {
     }
 
     @Test
-    void missingCapabilitySkipsActionAndReportsUnsupported() throws InterruptedException {
+    void missingCapabilitySkipsActionAndEvaluator() throws InterruptedException {
         Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED,
-                (id, adapter, recorder) -> fail("Unsupported action ran"), EVALUATE);
+                (id, adapter, recorder) -> fail("Unsupported action ran"), INVARIANT,
+                (history, supported) -> fail("Unsupported experiment was evaluated"));
         SystemAdapter adapter = () -> new AdapterCapabilities(Set.of(OWNERSHIP_FENCING));
 
         ScenarioResult result = execution.execute(scenario, adapter);
 
         assertEquals(UNSUPPORTED, result.invariantResult().status());
+        assertTrue(result.invariantResult().explanation().contains(EVIDENCE_COLLECTION.name()));
+        assertTrue(result.events().isEmpty());
+    }
+
+    @Test
+    void missingCapabilityOverridesAnEvaluatorThatWouldPassWithoutSupport() throws InterruptedException {
+        Scenario.Evaluator alwaysPass = (history, supported) -> new InvariantResult(
+                INVARIANT, PASS, "Always passes", List.of());
+        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, alwaysPass);
+        SystemAdapter adapter = () -> new AdapterCapabilities(Set.of(OWNERSHIP_FENCING));
+
+        assertEquals(PASS, alwaysPass.evaluate(List.of(), false).status());
+        ScenarioResult result = execution.execute(scenario, adapter);
+
+        assertEquals(UNSUPPORTED, result.invariantResult().status());
+        assertEquals(INVARIANT, result.invariantResult().invariant());
+        assertTrue(result.invariantResult().evidenceEventIds().isEmpty());
         assertTrue(result.events().isEmpty());
     }
 
     @Test
     void supportedRunWithoutObservationsIsInconclusive() throws InterruptedException {
-        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, EVALUATE);
+        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, EVALUATE);
         ScenarioResult result = execution.execute(scenario, target(List.of()));
 
         assertEquals(INCONCLUSIVE, result.invariantResult().status());
@@ -94,9 +115,17 @@ class ScenarioExecutionTest {
     }
 
     @Test
+    void rejectsAnEvaluatorBoundToADifferentInvariant() {
+        Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT,
+                new SupersededHeartbeatEvaluator()::evaluate);
+
+        assertThrows(IllegalStateException.class, () -> scenario.evaluate(new AdapterCapabilities(REQUIRED), List.of()));
+    }
+
+    @Test
     void interruptionPropagatesWithoutEvaluation() {
         Scenario scenario = new Scenario(ID, DESCRIPTION, REQUIRED,
-                (id, adapter, recorder) -> { throw new InterruptedException(); },
+                (id, adapter, recorder) -> { throw new InterruptedException(); }, INVARIANT,
                 (history, supported) -> fail("Interrupted run was evaluated"));
 
         assertThrows(InterruptedException.class, () -> execution.execute(scenario, target(List.of())));
@@ -105,7 +134,7 @@ class ScenarioExecutionTest {
     @Test
     void requirementsAreImmutableAndOnlyExplicitCapabilitiesAreRequired() {
         Set<Capability> required = EnumSet.copyOf(REQUIRED);
-        Scenario scenario = new Scenario(ID, DESCRIPTION, required, COLLECT, EVALUATE);
+        Scenario scenario = new Scenario(ID, DESCRIPTION, required, COLLECT, INVARIANT, EVALUATE);
         required.clear();
 
         assertEquals(REQUIRED, scenario.requiredCapabilities());
@@ -119,13 +148,15 @@ class ScenarioExecutionTest {
 
     @Test
     void rejectsIncompleteScenarioDefinitions() {
-        assertThrows(NullPointerException.class, () -> new Scenario(null, DESCRIPTION, REQUIRED, COLLECT, EVALUATE));
-        assertThrows(NullPointerException.class, () -> new Scenario(ID, null, REQUIRED, COLLECT, EVALUATE));
-        assertThrows(NullPointerException.class, () -> new Scenario(ID, DESCRIPTION, null, COLLECT, EVALUATE));
-        assertThrows(NullPointerException.class, () -> new Scenario(ID, DESCRIPTION, REQUIRED, null, EVALUATE));
-        assertThrows(NullPointerException.class, () -> new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, null));
-        assertThrows(IllegalArgumentException.class, () -> new Scenario(" ", DESCRIPTION, REQUIRED, COLLECT, EVALUATE));
-        assertThrows(IllegalArgumentException.class, () -> new Scenario(ID, "\t", REQUIRED, COLLECT, EVALUATE));
+        assertThrows(NullPointerException.class, () -> new Scenario(null, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, EVALUATE));
+        assertThrows(NullPointerException.class, () -> new Scenario(ID, null, REQUIRED, COLLECT, INVARIANT, EVALUATE));
+        assertThrows(NullPointerException.class, () -> new Scenario(ID, DESCRIPTION, null, COLLECT, INVARIANT, EVALUATE));
+        assertThrows(NullPointerException.class, () -> new Scenario(ID, DESCRIPTION, REQUIRED, null, INVARIANT, EVALUATE));
+        assertThrows(NullPointerException.class, () -> new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, null, EVALUATE));
+        assertThrows(NullPointerException.class, () -> new Scenario(ID, DESCRIPTION, REQUIRED, COLLECT, INVARIANT, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> new Scenario(" ", DESCRIPTION, REQUIRED, COLLECT, INVARIANT, EVALUATE));
+        assertThrows(IllegalArgumentException.class, () -> new Scenario(ID, "\t", REQUIRED, COLLECT, INVARIANT, EVALUATE));
     }
 
     private static SystemAdapter target(List<ReliabilityEvent> events) {
