@@ -18,6 +18,10 @@ public record AdapterCapabilities(Set<Capability> supported) {
         CLAIM_OBSERVATION,
         /** Requires {@link SystemAdapter#eventsForRun}. */
         EVIDENCE_COLLECTION,
+        /** Confirm expiry of a specific grant through {@link SystemAdapter#awaitLeaseExpiry}. */
+        LEASE_EXPIRY,
+        /** Deliver a caller-specified completion through {@link SystemAdapter#submitCompletion}. */
+        COMPLETION_SUBMISSION,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,

@@ -3,6 +3,7 @@ package core.adapters;
 import core.adapters.AdapterCapabilities.Capability;
 import core.events.ReliabilityEvent;
 import core.model.Claim;
+import core.model.CompletionRequest;
 import core.model.OperationResult;
 import core.model.ScenarioRun;
 import core.model.TaskHandle;
@@ -14,7 +15,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
+import static core.adapters.AdapterCapabilities.Capability.COMPLETION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
+import static core.adapters.AdapterCapabilities.Capability.LEASE_EXPIRY;
 import static core.adapters.AdapterCapabilities.Capability.TASK_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
 
@@ -61,11 +64,43 @@ public interface SystemAdapter {
     default Optional<Claim> awaitClaim(ScenarioRun run, TaskHandle task, Duration timeout) throws InterruptedException {
         Objects.requireNonNull(run, "run");
         Objects.requireNonNull(task, "task");
+        validateTimeout(timeout);
+        throw missingOperation(CLAIM_OBSERVATION);
+    }
+
+    /**
+     * Wait for target confirmation that this exact grant expired. Return false if
+     * unconfirmed by the timeout. Elapsed time alone cannot establish expiry.
+     */
+    default boolean awaitLeaseExpiry(ScenarioRun run, Claim claim, Duration timeout) throws InterruptedException {
+        Objects.requireNonNull(run, "run");
+        Objects.requireNonNull(claim, "claim");
+        validateTimeout(timeout);
+        throw missingOperation(LEASE_EXPIRY);
+    }
+
+    /**
+     * Send the request using the supplied grant, even if superseded. Wait up to the
+     * timeout for processing. Publish confirmed receipts and outcomes with the same
+     * claim and request through eventsForRun. Returning implies no receipt or verdict.
+     */
+    default void submitCompletion(ScenarioRun run, Claim claim, CompletionRequest request, Duration timeout)
+            throws InterruptedException {
+        Objects.requireNonNull(run, "run");
+        Objects.requireNonNull(claim, "claim");
+        Objects.requireNonNull(request, "request");
+        if (!claim.task().equals(request.proposedResult().task())) {
+            throw new IllegalArgumentException("Completion must target the claimed task");
+        }
+        validateTimeout(timeout);
+        throw missingOperation(COMPLETION_SUBMISSION);
+    }
+
+    private static void validateTimeout(Duration timeout) {
         Objects.requireNonNull(timeout, "timeout");
         if (!timeout.isPositive()) {
             throw new IllegalArgumentException("timeout must be positive");
         }
-        throw missingOperation(CLAIM_OBSERVATION);
     }
 
     /**

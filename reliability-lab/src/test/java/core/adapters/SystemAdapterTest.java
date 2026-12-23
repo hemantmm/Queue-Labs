@@ -6,18 +6,26 @@ import core.events.EventType;
 import core.events.ReliabilityEvent;
 import core.invariants.CurrentOwnerCompletionEvaluator;
 import core.invariants.InvariantStatus;
+import core.model.Claim;
+import core.model.CompletionRequest;
 import core.model.ScenarioRun;
 import core.model.TaskHandle;
+import core.model.TaskSnapshot;
+import core.model.TaskState;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
+import static core.adapters.AdapterCapabilities.Capability.COMPLETION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
+import static core.adapters.AdapterCapabilities.Capability.LEASE_EXPIRY;
 import static core.adapters.AdapterCapabilities.Capability.OWNERSHIP_FENCING;
 import static core.adapters.AdapterCapabilities.Capability.TASK_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
@@ -51,6 +59,32 @@ class SystemAdapterTest {
         assertThrows(IllegalStateException.class,
                 () -> defaultsWith(CLAIM_OBSERVATION).awaitClaim(RUN, TASK, Duration.ofSeconds(1)));
         assertThrows(IllegalStateException.class, () -> defaultsWith(EVIDENCE_COLLECTION).eventsForRun(RUN));
+    }
+
+    @Test
+    void expiryAndCompletionRequireExplicitImplementationAndValidateArgumentsFirst() {
+        Claim claim = new Claim(TASK, "grant", "worker", 0);
+        Duration wait = Duration.ofSeconds(1);
+        var request = new CompletionRequest(UUID.randomUUID(), new TaskSnapshot(TASK,
+                TaskState.SUCCEEDED, Optional.empty(), Map.of(), Optional.empty()));
+        var other = new Claim(new TaskHandle("other"), "grant", "worker", 0);
+        SystemAdapter adapter = defaultsWith();
+
+        assertThrows(UnsupportedOperationException.class, () -> adapter.awaitLeaseExpiry(RUN, claim, wait));
+        assertThrows(UnsupportedOperationException.class, () -> adapter.submitCompletion(RUN, claim, request, wait));
+        assertThrows(IllegalStateException.class, () -> defaultsWith(LEASE_EXPIRY).awaitLeaseExpiry(RUN, claim, wait));
+        assertThrows(IllegalStateException.class,
+                () -> defaultsWith(COMPLETION_SUBMISSION).submitCompletion(RUN, claim, request, wait));
+        assertThrows(NullPointerException.class, () -> adapter.awaitLeaseExpiry(null, claim, wait));
+        assertThrows(NullPointerException.class, () -> adapter.awaitLeaseExpiry(RUN, null, wait));
+        assertThrows(NullPointerException.class, () -> adapter.awaitLeaseExpiry(RUN, claim, null));
+        assertThrows(IllegalArgumentException.class, () -> adapter.awaitLeaseExpiry(RUN, claim, Duration.ZERO));
+        assertThrows(NullPointerException.class, () -> adapter.submitCompletion(null, claim, request, wait));
+        assertThrows(NullPointerException.class, () -> adapter.submitCompletion(RUN, null, request, wait));
+        assertThrows(NullPointerException.class, () -> adapter.submitCompletion(RUN, claim, null, wait));
+        assertThrows(NullPointerException.class, () -> adapter.submitCompletion(RUN, claim, request, null));
+        assertThrows(IllegalArgumentException.class, () -> adapter.submitCompletion(RUN, claim, request, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> adapter.submitCompletion(RUN, other, request, wait));
     }
 
     @Test
