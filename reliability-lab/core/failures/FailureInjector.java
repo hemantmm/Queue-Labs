@@ -17,7 +17,7 @@ public interface FailureInjector {
     FailureInjection inject(FailureType type, FailureTarget target) throws InterruptedException;
 
     /**
-     * Apply one mode to the exact target and return its retry-safe cleanup action.
+     * Apply one mode to the exact target and return a non-null, retry-safe cleanup action.
      * Reject targets that cannot be isolated, including unsafe overlapping controls.
      * Undo partial changes before throwing, including on interruption. Cleanup must
      * release only this injection, even if ownership has since changed.
