@@ -7,12 +7,34 @@ import core.failures.FailureType;
 import core.model.ScenarioRun;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
 /** One action's declared controls and outstanding cleanup handles. */
-final class RunFailureInjector implements FailureInjector, AutoCloseable {
+public final class RunFailureInjector implements FailureInjector, AutoCloseable {
+    /**
+     * Retry each failed handle by calling its close method. If the action failed,
+     * this exception is suppressed on the action failure. The first cleanup failure
+     * is the cause and later failures are suppressed in cleanup order. If the first
+     * failure is an Error, it propagates with this recovery information suppressed.
+     */
+    public static final class CleanupException extends RuntimeException {
+        private final List<FailureInjection> failedHandles;
+
+        private CleanupException(Deque<FailureInjection> handles, Throwable cause) {
+            super("Failed to release " + handles.size() + " failure control(s)", cause);
+            failedHandles = List.copyOf(handles);
+        }
+
+        /** Immutable snapshot in cleanup order. A successful retry closes only that handle. */
+        public List<FailureInjection> failedHandles() {
+            return failedHandles;
+        }
+    }
+
     private final ScenarioRun run;
     private final Set<FailureType> declared;
     private final FailureInjector delegate;
@@ -56,23 +78,30 @@ final class RunFailureInjector implements FailureInjector, AutoCloseable {
             }
             closed = true;
         }
-        Throwable first = null;
-        while (!handles.isEmpty()) {
+        List<Throwable> failures = new ArrayList<>();
+        for (var iterator = handles.iterator(); iterator.hasNext();) {
+            FailureInjection handle = iterator.next();
             try {
-                handles.pop().close();
+                handle.close();
+                iterator.remove();
             } catch (RuntimeException | Error failure) {
-                if (first == null) {
-                    first = failure;
-                } else if (first != failure) {
-                    first.addSuppressed(failure);
-                }
+                failures.add(failure);
             }
         }
-        if (first instanceof RuntimeException failure) {
-            throw failure;
+        if (failures.isEmpty()) {
+            return;
+        }
+        Throwable first = failures.getFirst();
+        CleanupException cleanup = new CleanupException(handles, first instanceof Error ? null : first);
+        for (int i = 1; i < failures.size(); i++) {
+            if (failures.get(i) != first) {
+                cleanup.addSuppressed(failures.get(i));
+            }
         }
         if (first instanceof Error error) {
+            error.addSuppressed(cleanup);
             throw error;
         }
+        throw cleanup;
     }
 }

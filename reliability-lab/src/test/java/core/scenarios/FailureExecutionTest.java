@@ -9,6 +9,7 @@ import core.failures.FailureType;
 import core.invariants.CurrentOwnerCompletionEvaluator;
 import core.model.ScenarioRun;
 import core.model.TaskHandle;
+import core.scenarios.RunFailureInjector.CleanupException;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -27,6 +28,7 @@ import static core.invariants.InvariantStatus.UNSUPPORTED;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -182,21 +184,117 @@ class FailureExecutionTest {
         assertEquals(List.of("resume"), log);
     }
 
-    @Test
-    void cleanupFailurePreventsEvaluationAndPreservesLaterFailures() {
-        var resume = new IllegalStateException("Resume failed");
-        var release = new IllegalStateException("Release failed");
-        var injector = FailureInjector.of(Map.of(
-                PAUSE_EXECUTION, target -> () -> { throw resume; },
-                BLOCK_COMPLETION, target -> () -> { throw release; }));
-        Scenario scenario = scenario(Set.of(PAUSE_EXECUTION, BLOCK_COMPLETION), (run, adapter, recorder, controls) -> {
+    private static final class Control implements FailureInjector.Controller {
+        private final RuntimeException firstFailure;
+        private boolean active;
+        private int attempts;
+
+        Control(RuntimeException firstFailure) {
+            this.firstFailure = firstFailure;
+        }
+
+        @Override
+        public Runnable apply(FailureTarget target) {
+            active = true;
+            return () -> {
+                attempts++;
+                if (attempts == 1 && firstFailure != null) {
+                    throw firstFailure;
+                }
+                active = false;
+            };
+        }
+    }
+
+    private static Scenario twoControls() {
+        return scenario(Set.of(PAUSE_EXECUTION, BLOCK_COMPLETION), (run, adapter, recorder, controls) -> {
             controls.inject(PAUSE_EXECUTION, target(run));
             controls.inject(BLOCK_COMPLETION, target(run));
         }, NEVER);
+    }
 
-        assertSame(release, assertThrows(IllegalStateException.class,
+    @Test
+    void failedControlCanBeReleasedAfterRunnerExitWithoutRepeatingSuccessfulCleanup() {
+        Control pause = new Control(null);
+        Control block = new Control(new IllegalStateException("Release failed"));
+        var injector = FailureInjector.of(Map.of(PAUSE_EXECUTION, pause, BLOCK_COMPLETION, block));
+
+        CleanupException failure = assertThrows(CleanupException.class,
+                () -> new DefaultScenarioExecution(injector).execute(twoControls(), ADAPTER));
+
+        assertSame(block.firstFailure, failure.getCause());
+        assertFalse(pause.active);
+        assertTrue(block.active);
+        assertEquals(1, failure.failedHandles().size());
+        assertThrows(UnsupportedOperationException.class, () -> failure.failedHandles().clear());
+        FailureInjection handle = failure.failedHandles().getFirst();
+        assertEquals(BLOCK_COMPLETION, handle.type());
+        assertFalse(handle.isClosed());
+        handle.close();
+        handle.close();
+        assertTrue(handle.isClosed());
+        assertFalse(block.active);
+        assertEquals(2, block.attempts);
+        assertEquals(1, pause.attempts);
+    }
+
+    @Test
+    void multipleFailuresRetainIndependentHandlesInCleanupOrder() {
+        Control pause = new Control(new IllegalStateException("Resume failed"));
+        Control block = new Control(new IllegalStateException("Release failed"));
+        var injector = FailureInjector.of(Map.of(PAUSE_EXECUTION, pause, BLOCK_COMPLETION, block));
+
+        CleanupException failure = assertThrows(CleanupException.class,
+                () -> new DefaultScenarioExecution(injector).execute(twoControls(), ADAPTER));
+        assertSame(block.firstFailure, failure.getCause());
+        assertArrayEquals(new Throwable[]{pause.firstFailure}, failure.getSuppressed());
+        List<FailureInjection> handles = failure.failedHandles();
+        assertEquals(List.of(BLOCK_COMPLETION, PAUSE_EXECUTION), handles.stream().map(FailureInjection::type).toList());
+
+        handles.getLast().close();
+        assertFalse(pause.active);
+        assertTrue(block.active);
+        handles.getFirst().close();
+        assertFalse(block.active);
+    }
+
+    @Test
+    void actionFailureRemainsPrimaryAndCarriesRecoverableCleanupFailures() {
+        var action = new IllegalStateException("Action failed");
+        Control pause = new Control(new IllegalStateException("Resume failed"));
+        var injector = FailureInjector.of(Map.of(PAUSE_EXECUTION, pause));
+        Scenario scenario = scenario(Set.of(PAUSE_EXECUTION), (run, adapter, recorder, controls) -> {
+            controls.inject(PAUSE_EXECUTION, target(run));
+            throw action;
+        }, NEVER);
+
+        assertSame(action, assertThrows(IllegalStateException.class,
                 () -> new DefaultScenarioExecution(injector).execute(scenario, ADAPTER)));
-        assertArrayEquals(new Throwable[]{resume}, release.getSuppressed());
+        assertEquals(1, action.getSuppressed().length);
+        CleanupException failure = assertInstanceOf(CleanupException.class, action.getSuppressed()[0]);
+        assertSame(pause.firstFailure, failure.getCause());
+        assertTrue(pause.active);
+        failure.failedHandles().getFirst().close();
+        assertFalse(pause.active);
+    }
+
+    @Test
+    void cleanupErrorPropagatesWithRecoveryInformationAndOtherControlsStillClose() {
+        var error = new AssertionError("Release failed");
+        Control pause = new Control(null);
+        var injector = FailureInjector.of(Map.of(PAUSE_EXECUTION, pause, BLOCK_COMPLETION, target -> () -> {
+            log.add("release");
+            if (log.size() == 1) {
+                throw error;
+            }
+        }));
+
+        assertSame(error, assertThrows(AssertionError.class,
+                () -> new DefaultScenarioExecution(injector).execute(twoControls(), ADAPTER)));
+        assertEquals(1, pause.attempts);
+        CleanupException failure = assertInstanceOf(CleanupException.class, error.getSuppressed()[0]);
+        failure.failedHandles().getFirst().close();
+        assertEquals(List.of("release", "release"), log);
     }
 
     @Test
@@ -211,6 +309,9 @@ class FailureExecutionTest {
 
         assertSame(interrupted, assertThrows(InterruptedException.class,
                 () -> new DefaultScenarioExecution(injector).execute(scenario, ADAPTER)));
-        assertArrayEquals(new Throwable[]{cleanup}, interrupted.getSuppressed());
+        assertEquals(1, interrupted.getSuppressed().length);
+        CleanupException failure = assertInstanceOf(CleanupException.class, interrupted.getSuppressed()[0]);
+        assertSame(cleanup, failure.getCause());
+        assertEquals(1, failure.failedHandles().size());
     }
 }
