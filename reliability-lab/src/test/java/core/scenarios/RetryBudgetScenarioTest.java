@@ -75,6 +75,12 @@ class RetryBudgetScenarioTest {
         var events = result.events().subList(1, result.events().size());
         assertEquals(List.of(CLAIM_ACQUIRED, TASK_SNAPSHOT_OBSERVED, WORKER_FAILED, TASK_SNAPSHOT_OBSERVED,
                 CLAIM_ACQUIRED, TASK_SNAPSHOT_OBSERVED), events.stream().map(ReliabilityEvent::type).toList());
+        assertEquals(2, target.claimWaits.get());
+        assertEquals(List.of("grant-0", "grant-1"), events.subList(0, events.size() - 1).stream()
+                .filter(e -> e.type() == CLAIM_ACQUIRED).map(e -> e.claim().orElseThrow().ownershipId()).toList());
+        assertEquals(List.of(RUNNING, PENDING, SUCCEEDED), events.stream()
+                .flatMap(e -> e.taskSnapshot().stream()).map(TaskSnapshot::state).toList());
+        assertTrue(events.getLast().taskSnapshot().orElseThrow().activeClaim().isEmpty());
         assertEquals(events.stream().map(ReliabilityEvent::eventId).toList(), result.invariantResult().evidenceEventIds());
         assertEquals(1, target.failed.size());
     }
@@ -248,10 +254,10 @@ class RetryBudgetScenarioTest {
         final Set<Capability> operations = EnumSet.of(TASK_SUBMISSION, CLAIM_OBSERVATION,
                 TASK_OBSERVATION, LEASE_EXPIRY, EVIDENCE_COLLECTION);
         final Map<ScenarioRun, Integer> runs = new ConcurrentHashMap<>();
+        final Map<ScenarioRun, TaskSnapshot> states = new ConcurrentHashMap<>();
         final Set<FailureTarget> paused = ConcurrentHashMap.newKeySet();
         final Set<FailureTarget> suppressed = ConcurrentHashMap.newKeySet();
         final Set<FailureTarget> failed = ConcurrentHashMap.newKeySet();
-        final Set<FailureTarget> issued = ConcurrentHashMap.newKeySet();
         final EventRecorder history = new EventRecorder();
         final AtomicReference<ScenarioRun> broken = new AtomicReference<>();
         final int[] numbers;
@@ -288,6 +294,10 @@ class RetryBudgetScenarioTest {
             return new Claim(TASK, "grant-" + index, "worker", numbers[index]);
         }
 
+        private TaskSnapshot unowned(TaskState state) {
+            return new TaskSnapshot(TASK, state, Optional.empty(), Map.of(), Optional.empty());
+        }
+
         private ReliabilityEvent event(ScenarioRun run, EventType type, Claim claim) {
             return ReliabilityEvent.create(run, type, Instant.EPOCH, Optional.of(TASK), Optional.of(claim), type.name());
         }
@@ -301,6 +311,7 @@ class RetryBudgetScenarioTest {
         public OperationResult submitTask(ScenarioRun run, TaskHandle task) {
             assertEquals(TASK, task);
             assertNull(runs.putIfAbsent(run, 0));
+            states.put(run, unowned(PENDING));
             if (barrier != null) {
                 broken.compareAndSet(null, run);
             }
@@ -316,8 +327,9 @@ class RetryBudgetScenarioTest {
             if (index == numbers.length) {
                 return Optional.empty();
             }
+            assertEquals(unowned(PENDING), states.get(run));
             var grant = claim(index);
-            issued.add(new FailureTarget(run, grant));
+            states.put(run, new TaskSnapshot(task, RUNNING, Optional.of(grant), Map.of(), Optional.empty()));
             if (publishGrants) {
                 var observed = event(run, CLAIM_ACQUIRED, grant);
                 history.record(observed);
@@ -330,12 +342,17 @@ class RetryBudgetScenarioTest {
                             new Claim(task, grant.ownershipId(), grant.workerId(), grant.attempt() + 1)));
                 }
             }
+            // The scripted final worker completes immediately after acquiring its grant.
+            if (terminal == SUCCEEDED && index == numbers.length - 1) {
+                states.put(run, unowned(SUCCEEDED));
+            }
             return Optional.of(grant);
         }
 
         @Override
         public boolean awaitLeaseExpiry(ScenarioRun run, Claim grant, Duration timeout) throws InterruptedException {
             int index = runs.get(run);
+            assertEquals(Optional.of(grant), states.get(run).activeClaim());
             var target = new FailureTarget(run, grant);
             assertTrue(paused.contains(target) && suppressed.contains(target));
             if (!expired) {
@@ -349,6 +366,7 @@ class RetryBudgetScenarioTest {
                 history.record(event(run, WORKER_FAILED, grant));
             }
             runs.put(run, index + 1);
+            states.put(run, unowned(index + 1 < numbers.length ? PENDING : terminal));
             if (barrier != null && index == 0) {
                 barrier.countDown();
                 assertTrue(barrier.await(5, TimeUnit.SECONDS));
@@ -358,15 +376,9 @@ class RetryBudgetScenarioTest {
 
         @Override
         public TaskSnapshot observeTask(ScenarioRun run, TaskHandle task) {
-            int index = runs.get(run);
-            if (index < numbers.length && !issued.contains(new FailureTarget(run, claim(index)))) {
-                return new TaskSnapshot(task, PENDING, Optional.empty(), Map.of(), Optional.empty());
-            }
-            if (index < numbers.length && !(terminal == SUCCEEDED && index == numbers.length - 1)) {
-                return new TaskSnapshot(task, RUNNING, Optional.of(claim(index)), Map.of(), Optional.empty());
-            }
-            var state = new TaskSnapshot(task, terminal, Optional.empty(), Map.of(), Optional.empty());
-            if (lateGrant || run.equals(broken.get())) {
+            assertEquals(TASK, task);
+            var state = states.get(run);
+            if (runs.get(run) == numbers.length && (lateGrant || run.equals(broken.get()))) {
                 history.record(ReliabilityEvent.create(run, TASK_COMPLETED, Instant.EPOCH,
                         Optional.of(task), Optional.empty(), "Exhausted", state));
                 history.record(event(run, CLAIM_ACQUIRED, new Claim(task, "extra", "worker", 2)));
