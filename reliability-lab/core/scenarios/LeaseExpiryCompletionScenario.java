@@ -46,7 +46,7 @@ public final class LeaseExpiryCompletionScenario {
         }
         return new Scenario(ID, "Resume a worker after its expired lease has been replaced.",
                 Set.of(TASK_SUBMISSION, CLAIM_OBSERVATION, LEASE_EXPIRY, COMPLETION_SUBMISSION,
-                        EVIDENCE_COLLECTION, TASK_OBSERVATION, OWNERSHIP_FENCING),
+                        EVIDENCE_COLLECTION, TASK_OBSERVATION),
                 Set.of(PAUSE_EXECUTION, SUPPRESS_HEARTBEATS),
                 (run, adapter, recorder, controls) -> {
                     if (adapter.submitTask(run, task).outcome() != ACCEPTED) {

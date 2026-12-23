@@ -84,6 +84,18 @@ class LeaseExpiryCompletionScenarioTest {
     }
 
     @Test
+    void staleAcceptanceFailsWithoutAdvertisedOwnershipFencing() throws InterruptedException {
+        target.fenced = false;
+        assertFalse(target.capabilities().supports(Capability.OWNERSHIP_FENCING));
+
+        ScenarioResult result = runner.execute(SCENARIO, target);
+
+        assertEquals(FAIL, result.invariantResult().status());
+        assertTrue(result.events().stream().anyMatch(event -> event.type() == COMPLETION_ACCEPTED
+                && event.claim().equals(Optional.of(A))));
+    }
+
+    @Test
     void missingReceiptCannotBeSuppliedByAnotherRequestGrantOrRun() throws InterruptedException {
         target.receipt = false;
         var result = runner.execute(SCENARIO, target);
@@ -163,7 +175,7 @@ class LeaseExpiryCompletionScenarioTest {
 
     @ParameterizedTest
     @EnumSource(value = Capability.class, names = {"TASK_SUBMISSION", "CLAIM_OBSERVATION", "LEASE_EXPIRY",
-            "COMPLETION_SUBMISSION", "EVIDENCE_COLLECTION", "TASK_OBSERVATION", "OWNERSHIP_FENCING"})
+            "COMPLETION_SUBMISSION", "EVIDENCE_COLLECTION", "TASK_OBSERVATION"})
     void missingAdapterCapabilityPreventsSubmission(Capability missing) throws InterruptedException {
         target.supported.remove(missing);
         var result = runner.execute(SCENARIO, target);
@@ -206,7 +218,9 @@ class LeaseExpiryCompletionScenarioTest {
 
     /** Simulate a five-second lease without sleeping or relying on wall-clock ordering. */
     private static final class Target implements SystemAdapter {
-        final EnumSet<Capability> supported = EnumSet.copyOf(SCENARIO.requiredCapabilities());
+        final EnumSet<Capability> supported = EnumSet.of(Capability.TASK_SUBMISSION, Capability.CLAIM_OBSERVATION,
+                Capability.LEASE_EXPIRY, Capability.COMPLETION_SUBMISSION, Capability.EVIDENCE_COLLECTION,
+                Capability.TASK_OBSERVATION);
         final EnumSet<FailureType> active = EnumSet.noneOf(FailureType.class);
         final List<String> steps = new ArrayList<>();
         final EventRecorder evidence = new EventRecorder();
