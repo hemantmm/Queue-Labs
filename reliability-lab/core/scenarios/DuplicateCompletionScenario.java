@@ -54,17 +54,35 @@ public final class DuplicateCompletionScenario {
     }
 
     private static Scenario scenario(TaskHandle task, int deliveries, Duration timeout, boolean concurrent) {
-        Objects.requireNonNull(task, "task");
+        var original = new TaskSnapshot(task, SUCCEEDED, Optional.empty(),
+                Map.of("result", "original"), Optional.empty());
+        var conflict = new TaskSnapshot(task, FAILED, Optional.empty(), Map.of(), Optional.of("conflicting result"));
+        return replay(new Replay(ID, "Replay one completion and challenge its stored result.", original, conflict),
+                deliveries, timeout, concurrent);
+    }
+
+    /** Immutable proposals are shared across runs. Each run allocates its own request identities. */
+    record Replay(String id, String description, TaskSnapshot original, TaskSnapshot conflict) {}
+
+    static Scenario replay(Replay replay, int deliveries, Duration timeout, boolean concurrent) {
+        var task = replay.original().task();
         Objects.requireNonNull(timeout, "timeout");
         if (deliveries < 2 || !timeout.isPositive()) {
             throw new IllegalArgumentException("Require at least two deliveries and a positive timeout");
         }
+        if (!task.equals(replay.conflict().task()) || replay.original().equals(replay.conflict())
+                || replay.conflict().state() == CANCELLED) {
+            throw new IllegalArgumentException("Require a distinct conflicting worker completion for the same task");
+        }
         var required = EnumSet.of(TASK_SUBMISSION, CLAIM_OBSERVATION, TASK_OBSERVATION,
                 COMPLETION_SUBMISSION, EVIDENCE_COLLECTION);
+        if (replay.original().state() == CANCELLED) {
+            required.add(CANCELLATION_SUBMISSION);
+        }
         if (concurrent) {
             required.add(CONCURRENT_COMPLETION);
         }
-        return new Scenario(ID, "Replay one completion and challenge its stored result.", required,
+        return new Scenario(replay.id(), replay.description(), required,
                 (run, adapter, recorder) -> {
                     if (adapter.submitTask(run, task).outcome() != ACCEPTED) {
                         return;
@@ -82,8 +100,8 @@ public final class DuplicateCompletionScenario {
                     }
                     recorder.record(ReliabilityEvent.create(run, CLAIM_ACQUIRED, Instant.now(),
                             Optional.of(task), grant, "Active grant confirmed", initial));
-                    new Experiment(run, adapter, grant.get(), timeout).execute(recorder, deliveries, concurrent);
-                }, INVARIANT, (events, supported) -> evaluate(events, deliveries, concurrent));
+                    new Experiment(run, adapter, grant.get(), timeout).execute(recorder, replay, deliveries, concurrent);
+                }, INVARIANT, (events, supported) -> evaluate(events, replay, deliveries, concurrent));
     }
 
     private static final class Experiment {
@@ -102,10 +120,9 @@ public final class DuplicateCompletionScenario {
             this.timeout = timeout;
         }
 
-        private void execute(EventRecorder recorder, int deliveries, boolean concurrent) throws InterruptedException {
-            var task = grant.task();
-            var original = new CompletionRequest(UUID.randomUUID(), new TaskSnapshot(task, SUCCEEDED,
-                    Optional.empty(), Map.of("result", "original"), Optional.empty()));
+        private void execute(EventRecorder recorder, Replay replay, int deliveries, boolean concurrent)
+                throws InterruptedException {
+            var original = new CompletionRequest(UUID.randomUUID(), replay.original());
             collect();
             if (concurrent) {
                 race(original);
@@ -116,8 +133,7 @@ public final class DuplicateCompletionScenario {
                     observe();
                 }
             }
-            var conflict = new CompletionRequest(UUID.randomUUID(), new TaskSnapshot(task, FAILED,
-                    Optional.empty(), Map.of(), Optional.of("conflicting result")));
+            var conflict = new CompletionRequest(UUID.randomUUID(), replay.conflict());
             send(conflict);
             observe();
             // Conflicting UUIDs cannot be cited unambiguously in ScenarioResult.
@@ -127,9 +143,14 @@ public final class DuplicateCompletionScenario {
         }
 
         private void send(CompletionRequest request) throws InterruptedException {
+            boolean cancellation = request.proposedResult().state() == CANCELLED;
             history.record(ReliabilityEvent.completion(run, COMPLETION_SUBMITTED, Instant.now(),
-                    grant, request, Optional.empty(), "Deliver completion"));
-            adapter.submitCompletion(run, grant, request, timeout);
+                    grant, request, Optional.empty(), cancellation ? "Deliver cancellation" : "Deliver completion"));
+            if (cancellation) {
+                adapter.submitCancellation(run, grant, request, timeout);
+            } else {
+                adapter.submitCompletion(run, grant, request, timeout);
+            }
         }
 
         private void observe() {
@@ -189,7 +210,8 @@ public final class DuplicateCompletionScenario {
         }
     }
 
-    private static InvariantResult evaluate(List<ReliabilityEvent> events, int deliveries, boolean concurrent) {
+    private static InvariantResult evaluate(List<ReliabilityEvent> events, Replay replay, int deliveries,
+                                            boolean concurrent) {
         var ids = events.stream().map(ReliabilityEvent::eventId).toList();
         var stale = new StaleResultOverwriteEvaluator().evaluate(events, true);
         if (stale.status() == FAIL) {
@@ -243,6 +265,9 @@ public final class DuplicateCompletionScenario {
             if (state == null || state.state() == UNKNOWN) {
                 continue;
             }
+            if (state.activeClaim().isPresent() && !state.activeClaim().get().equals(owner)) {
+                ambiguous = true;
+            }
             boolean finished = state.state() == SUCCEEDED || state.state() == FAILED || state.state() == CANCELLED;
             if ((terminal != null && !terminal.equals(state)) || (completions > 0 && !finished)) {
                 return new InvariantResult(INVARIANT, FAIL, "Stored task data changed after completion.", ids);
@@ -272,6 +297,7 @@ public final class DuplicateCompletionScenario {
             if (request == null) {
                 return uncertain;
             }
+            complete &= request.proposedResult().equals(conflict ? replay.conflict() : replay.original());
             if (conflict ? request.requestId().equals(original.requestId())
                     || request.proposedResult().equals(original.proposedResult()) : !request.equals(original)) {
                 return uncertain;
