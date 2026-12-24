@@ -202,6 +202,8 @@ public final class DuplicateCompletionScenario {
         TaskSnapshot terminal = null;
         Claim owner = null;
         boolean ambiguous = false;
+        record Grant(TaskHandle task, String ownershipId) {}
+        var firstCompletionByGrant = new HashMap<Grant, UUID>();
         int completions = 0;
         for (int i = 0; i < events.size(); i++) {
             var event = events.get(i);
@@ -221,6 +223,16 @@ public final class DuplicateCompletionScenario {
                     }
                 }
                 case TASK_COMPLETED -> {
+                    if (event.claim().isPresent()) {
+                        var claim = event.claim().get();
+                        var grant = new Grant(claim.task(), claim.ownershipId());
+                        var first = firstCompletionByGrant.putIfAbsent(grant, event.eventId());
+                        if (first != null && !first.equals(event.eventId())) {
+                            return new InvariantResult(INVARIANT, FAIL,
+                                    "The same ownership grant completed the task twice.",
+                                    List.of(first, event.eventId()));
+                        }
+                    }
                     completions++;
                     ambiguous |= starts.size() != 1 || !event.claim().equals(Optional.ofNullable(owner));
                 }

@@ -50,7 +50,7 @@ class DuplicateCompletionScenarioTest {
     private final ScenarioExecution runner = new DefaultScenarioExecution();
 
     private enum Mode {
-        NORMAL, CACHED, DUPLICATES, SECOND_COMPLETION, CONTRADICTORY, WRONG_PAYLOAD, WRONG_GRANT,
+        NORMAL, CACHED, DUPLICATES, SECOND_COMPLETION, OTHER_GRANT_COMPLETION, CONTRADICTORY, WRONG_PAYLOAD, WRONG_GRANT,
         MISSING_RECEIPT, MISSING_OUTCOME, MISSING_FINAL, MISSING_TRANSITION, ACCEPT_CONFLICT,
         OVERWRITE, REGRESSION, CORRUPT_REPLAY, STALE, STALE_OVERWRITE, PARALLEL, PARALLEL_CORRUPT,
         INTERRUPT, THROW, SHARED, WRONG_COMPLETER, WRONG_RESULT, PARALLEL_CONFLICT
@@ -93,8 +93,33 @@ class DuplicateCompletionScenarioTest {
         assertEquals(3, result.events().stream().filter(e -> e.type() == COMPLETION_RECEIVED).count());
     }
 
+    @Test
+    void distinctTerminalTransitionsForOneGrantFailEvenWithIdenticalSnapshots() throws InterruptedException {
+        var result = runner.execute(SERIAL, new Target(Mode.SECOND_COMPLETION));
+        var transitions = result.events().stream().filter(e -> e.type() == TASK_COMPLETED).toList();
+        assertEquals(2, transitions.size());
+        var first = transitions.getFirst();
+        var second = transitions.getLast();
+        assertNotEquals(first.eventId(), second.eventId());
+        assertEquals(OWNER, first.claim().orElseThrow());
+        assertEquals(OWNER, second.claim().orElseThrow());
+        assertEquals(first.taskSnapshot().orElseThrow(), second.taskSnapshot().orElseThrow());
+        assertEquals(FAIL, result.invariantResult().status());
+        assertEquals(List.of(first.eventId(), second.eventId()), result.invariantResult().evidenceEventIds());
+    }
+
+    @Test
+    void repeatedIdenticalSnapshotsDoNotCountAsTerminalTransitions() throws InterruptedException {
+        var result = runner.execute(SERIAL, new Target(Mode.NORMAL));
+        var reads = result.events().stream().filter(e -> e.type() == TASK_SNAPSHOT_OBSERVED).toList();
+        assertEquals(3, reads.stream().map(ReliabilityEvent::eventId).distinct().count());
+        assertEquals(1, reads.stream().map(e -> e.taskSnapshot().orElseThrow()).distinct().count());
+        assertEquals(1, result.events().stream().filter(e -> e.type() == TASK_COMPLETED).count());
+        assertEquals(PASS, result.invariantResult().status());
+    }
+
     @ParameterizedTest
-    @EnumSource(value = Mode.class, names = {"SECOND_COMPLETION", "CONTRADICTORY", "WRONG_PAYLOAD",
+    @EnumSource(value = Mode.class, names = {"OTHER_GRANT_COMPLETION", "CONTRADICTORY", "WRONG_PAYLOAD",
             "WRONG_GRANT", "MISSING_RECEIPT", "MISSING_OUTCOME", "MISSING_FINAL", "MISSING_TRANSITION",
             "WRONG_COMPLETER", "STALE"})
     void incompleteOrAmbiguousEvidenceCannotPass(Mode mode) throws InterruptedException {
@@ -307,6 +332,8 @@ class DuplicateCompletionScenarioTest {
                     case STALE_OVERWRITE -> state.stored = request.proposedResult();
                     case CORRUPT_REPLAY, PARALLEL_CORRUPT -> state.stored = OTHER;
                     case SECOND_COMPLETION -> completed(run, OWNER, state.stored);
+                    case OTHER_GRANT_COMPLETION -> completed(run,
+                            new Claim(TASK, "other", OWNER.workerId(), OWNER.attempt()), state.stored);
                     case REGRESSION -> record(ReliabilityEvent.create(run, TASK_SNAPSHOT_OBSERVED, Instant.EPOCH,
                             Optional.of(TASK), Optional.empty(), "Reopened", INITIAL));
                     case CONTRADICTORY -> stage(run, COMPLETION_ACCEPTED, request, state.stored);
