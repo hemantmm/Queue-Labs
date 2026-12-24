@@ -46,6 +46,20 @@ public final class ConcurrentTaskUpdateScenario {
 
     /** The target must support concurrent requests. It need not guarantee a single winner. */
     public static Scenario create(TaskSnapshot first, TaskSnapshot second, Duration timeout) {
+        return new Scenario(ID, "Race two competing completion requests against one execution.",
+                Set.of(TASK_SUBMISSION, CLAIM_OBSERVATION, TASK_OBSERVATION, COMPLETION_SUBMISSION,
+                        CONCURRENT_COMPLETION, EVIDENCE_COLLECTION),
+                action(first, second, timeout, SystemAdapter::submitCompletion),
+                ConcurrentCompletionEvaluator.INVARIANT, (history, supported) -> evaluate(ID, history, supported));
+    }
+
+    @FunctionalInterface
+    interface Submission {
+        void submit(SystemAdapter adapter, ScenarioRun run, Claim grant, CompletionRequest request, Duration timeout)
+                throws InterruptedException;
+    }
+
+    static Scenario.Action action(TaskSnapshot first, TaskSnapshot second, Duration timeout, Submission submission) {
         Objects.requireNonNull(timeout, "timeout");
         if (!timeout.isPositive()) {
             throw new IllegalArgumentException("timeout must be positive");
@@ -56,36 +70,35 @@ public final class ConcurrentTaskUpdateScenario {
                 || proposals.stream().anyMatch(p -> !TERMINAL.contains(p.state()) || p.activeClaim().isPresent())) {
             throw new IllegalArgumentException("Supply two distinct terminal results without active owners for one task");
         }
-        return new Scenario(ID, "Race two competing completion requests against one execution.",
-                Set.of(TASK_SUBMISSION, CLAIM_OBSERVATION, TASK_OBSERVATION, COMPLETION_SUBMISSION,
-                        CONCURRENT_COMPLETION, EVIDENCE_COLLECTION),
-                (run, adapter, recorder) -> {
-                    if (adapter.submitTask(run, task).outcome() != ACCEPTED) {
-                        return;
-                    }
-                    recorder.record(ReliabilityEvent.create(run, TASK_SUBMITTED, Instant.now(),
-                            Optional.of(task), Optional.empty(), "Submission confirmed"));
-                    var grant = adapter.awaitClaim(run, task, timeout).filter(c -> task.equals(c.task()));
-                    if (grant.isEmpty()) {
-                        return;
-                    }
-                    TaskSnapshot initial = adapter.observeTask(run, task);
-                    if (initial == null || initial.state() != TaskState.RUNNING || !initial.activeClaim().equals(grant)) {
-                        return;
-                    }
-                    recorder.record(ReliabilityEvent.create(run, CLAIM_ACQUIRED, Instant.now(),
-                            Optional.of(task), grant, "Active grant confirmed", initial));
+        return (run, adapter, recorder) -> {
+            if (adapter.submitTask(run, task).outcome() != ACCEPTED) {
+                return;
+            }
+            recorder.record(ReliabilityEvent.create(run, TASK_SUBMITTED, Instant.now(),
+                    Optional.of(task), Optional.empty(), "Submission confirmed"));
+            var grant = adapter.awaitClaim(run, task, timeout).filter(c -> task.equals(c.task()));
+            if (grant.isEmpty()) {
+                return;
+            }
+            TaskSnapshot initial = adapter.observeTask(run, task);
+            if (initial == null || !task.equals(initial.task()) || initial.state() != TaskState.RUNNING
+                    || !initial.activeClaim().equals(grant)) {
+                return;
+            }
+            recorder.record(ReliabilityEvent.create(run, CLAIM_ACQUIRED, Instant.now(),
+                    Optional.of(task), grant, "Active grant confirmed", initial));
 
-                    exercise(run, adapter, recorder, grant.get(), proposals, timeout);
-                }, ConcurrentCompletionEvaluator.INVARIANT, ConcurrentTaskUpdateScenario::evaluate);
+            exercise(run, adapter, recorder, grant.get(), proposals, timeout, submission);
+        };
     }
 
     private static void exercise(ScenarioRun run, SystemAdapter adapter, EventRecorder recorder, Claim grant,
-                                 List<TaskSnapshot> proposals, Duration timeout) throws InterruptedException {
+                                 List<TaskSnapshot> proposals, Duration timeout, Submission submission)
+            throws InterruptedException {
         Set<UUID> seen = new HashSet<>();
         adapter.eventsForRun(run).forEach(e -> seen.add(e.eventId()));
         var requests = proposals.stream().map(p -> new CompletionRequest(UUID.randomUUID(), p)).toList();
-        race(run, adapter, recorder, grant, requests, timeout);
+        race(run, adapter, recorder, grant, requests, timeout, submission);
 
         TaskHandle task = grant.task();
         TaskSnapshot stored = adapter.observeTask(run, task);
@@ -113,7 +126,8 @@ public final class ConcurrentTaskUpdateScenario {
     }
 
     private static void race(ScenarioRun run, SystemAdapter adapter, EventRecorder recorder, Claim grant,
-                             List<CompletionRequest> requests, Duration timeout) throws InterruptedException {
+                             List<CompletionRequest> requests, Duration timeout, Submission submission)
+            throws InterruptedException {
         var ready = new CountDownLatch(requests.size());
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             var completed = new ExecutorCompletionService<Void>(pool);
@@ -123,8 +137,9 @@ public final class ConcurrentTaskUpdateScenario {
                         ready.countDown();
                         ready.await();
                         recorder.record(ReliabilityEvent.completion(run, COMPLETION_SUBMITTED, Instant.now(),
-                                grant, request, Optional.empty(), "Submit competing completion"));
-                        adapter.submitCompletion(run, grant, request, timeout);
+                                grant, request, Optional.empty(),
+                                "Submit terminal proposal " + request.proposedResult().state()));
+                        submission.submit(adapter, run, grant, request, timeout);
                         return null;
                     });
                 }
@@ -145,14 +160,14 @@ public final class ConcurrentTaskUpdateScenario {
         }
     }
 
-    private static InvariantResult evaluate(List<ReliabilityEvent> history, boolean supported) {
+    static InvariantResult evaluate(String scenarioId, List<ReliabilityEvent> history, boolean supported) {
         var grant = history.stream().filter(e -> e.type() == CLAIM_ACQUIRED).findFirst()
                 .flatMap(ReliabilityEvent::claim);
         if (grant.isEmpty()) {
             return new InvariantResult(ConcurrentCompletionEvaluator.INVARIANT, INCONCLUSIVE,
                     "No confirmed active execution to race.", List.of());
         }
-        var result = new ConcurrentCompletionEvaluator(TERMINAL).evaluate(history, ID, grant.get(), supported);
+        var result = new ConcurrentCompletionEvaluator(TERMINAL).evaluate(history, scenarioId, grant.get(), supported);
         if (result.status() != PASS) {
             return result;
         }

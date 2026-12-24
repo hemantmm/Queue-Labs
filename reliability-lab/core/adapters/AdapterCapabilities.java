@@ -22,6 +22,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
         LEASE_EXPIRY,
         /** Deliver a caller-specified completion through {@link SystemAdapter#submitCompletion}. */
         COMPLETION_SUBMISSION,
+        /** Deliver a grant-scoped cancellation through {@link SystemAdapter#submitCancellation}. */
+        CANCELLATION_SUBMISSION,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,
@@ -30,6 +32,7 @@ public record AdapterCapabilities(Set<Capability> supported) {
         /** Compare stored task data before and after a stale completion. */
         STALE_RESULT_OVERWRITE,
         ABANDONED_TASK_RECOVERY,
+        /** Exercise overlapping terminal requests against one execution. */
         CONCURRENT_COMPLETION,
         RETRY_BUDGETS,
         TASK_DEPENDENCIES

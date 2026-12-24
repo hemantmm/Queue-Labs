@@ -8,12 +8,14 @@ import core.model.OperationResult;
 import core.model.ScenarioRun;
 import core.model.TaskHandle;
 import core.model.TaskSnapshot;
+import core.model.TaskState;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+import static core.adapters.AdapterCapabilities.Capability.CANCELLATION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.COMPLETION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
@@ -86,6 +88,29 @@ public interface SystemAdapter {
      */
     default void submitCompletion(ScenarioRun run, Claim claim, CompletionRequest request, Duration timeout)
             throws InterruptedException {
+        validateRequest(run, claim, request, timeout);
+        throw missingOperation(COMPLETION_SUBMISSION);
+    }
+
+    /**
+     * Request cancellation of the execution identified by this grant, even if superseded.
+     * Use the target's cancellation mechanism. The request describes the expected CANCELLED
+     * result. Publish COMPLETION_RECEIVED and COMPLETION_ACCEPTED or COMPLETION_REJECTED
+     * through eventsForRun with this exact request and grant when confirmed. Acceptance
+     * means the target chose cancellation as the terminal result. Acknowledging delivery
+     * alone establishes only receipt. Wait up to the timeout for processing.
+     */
+    default void submitCancellation(ScenarioRun run, Claim claim, CompletionRequest request, Duration timeout)
+            throws InterruptedException {
+        validateRequest(run, claim, request, timeout);
+        TaskSnapshot proposal = request.proposedResult();
+        if (proposal.state() != TaskState.CANCELLED || proposal.activeClaim().isPresent()) {
+            throw new IllegalArgumentException("Cancellation requires a CANCELLED result without an active owner");
+        }
+        throw missingOperation(CANCELLATION_SUBMISSION);
+    }
+
+    private static void validateRequest(ScenarioRun run, Claim claim, CompletionRequest request, Duration timeout) {
         Objects.requireNonNull(run, "run");
         Objects.requireNonNull(claim, "claim");
         Objects.requireNonNull(request, "request");
@@ -93,7 +118,6 @@ public interface SystemAdapter {
             throw new IllegalArgumentException("Completion must target the claimed task");
         }
         validateTimeout(timeout);
-        throw missingOperation(COMPLETION_SUBMISSION);
     }
 
     private static void validateTimeout(Duration timeout) {
