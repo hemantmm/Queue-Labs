@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 import static core.adapters.AdapterCapabilities.Capability.CANCELLATION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
@@ -49,6 +50,22 @@ public interface SystemAdapter {
         Objects.requireNonNull(run, "run");
         Objects.requireNonNull(task, "task");
         throw missingOperation(TASK_SUBMISSION);
+    }
+
+    /**
+     * The submission ID identifies the lab's TASK_SUBMITTED observation for one call.
+     * Use it only for tracing. Keep the target's logical key and payload unchanged.
+     * When independently confirmed, publish a ReliabilityEvent.TaskExecution for each
+     * logical execution resolved by this call, including cached resolutions. Never
+     * derive an execution ID from the task handle, ownership grant or response status.
+     * Adapters without that visibility can still report the disposition.
+     */
+    default OperationResult submitTask(ScenarioRun run, TaskHandle task, UUID submissionId)
+            throws InterruptedException {
+        Objects.requireNonNull(run, "run");
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(submissionId, "submissionId");
+        return submitTask(run, task);
     }
 
     /** Return the observed state and stored data for this task in the supplied run. */

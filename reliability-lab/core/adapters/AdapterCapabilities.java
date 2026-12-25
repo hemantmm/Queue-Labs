@@ -12,6 +12,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
     public enum Capability {
         /** Requires {@link SystemAdapter#submitTask}. */
         TASK_SUBMISSION,
+        /** Allow overlapping submission calls for the same run and logical task. */
+        CONCURRENT_SUBMISSION,
         /** Requires {@link SystemAdapter#observeTask}. */
         TASK_OBSERVATION,
         /** Requires {@link SystemAdapter#awaitClaim}. */

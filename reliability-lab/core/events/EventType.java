@@ -3,6 +3,10 @@ package core.events;
 /** Events observable across different task execution systems. */
 public enum EventType {
     TASK_SUBMITTED,
+    /** The disposition returned by one submission call. */
+    TASK_SUBMISSION_RESULT,
+    /** A target execution independently associated with one submission. */
+    TASK_EXECUTION_OBSERVED,
     CLAIM_ACQUIRED,
     WORKER_FAILED,
     OWNERSHIP_REVOKED,

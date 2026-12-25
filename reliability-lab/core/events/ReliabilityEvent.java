@@ -2,6 +2,7 @@ package core.events;
 
 import core.model.Claim;
 import core.model.CompletionRequest;
+import core.model.OperationResult;
 import core.model.ScenarioRun;
 import core.model.TaskDependency;
 import core.model.TaskHandle;
@@ -34,7 +35,30 @@ public record ReliabilityEvent(
         Optional<TaskSnapshot> taskSnapshot,
         Optional<CompletionRequest> completionRequest,
         Optional<TaskDependency> dependency,
-        Optional<UUID> executionId) {
+        Optional<UUID> executionId,
+        Optional<SubmissionEvidence> submission) {
+    /** References the TASK_SUBMITTED event for this call within the same run and task. */
+    public sealed interface SubmissionEvidence permits SubmissionResult, TaskExecution {
+        UUID submissionId();
+    }
+
+    public record SubmissionResult(UUID submissionId, OperationResult result) implements SubmissionEvidence {
+        public SubmissionResult {
+            Objects.requireNonNull(submissionId, "submissionId");
+            Objects.requireNonNull(result, "result");
+        }
+    }
+
+    /** Opaque target identity, stable across retries, grant changes and repeated observations. */
+    public record TaskExecution(UUID submissionId, String taskExecutionId) implements SubmissionEvidence {
+        public TaskExecution {
+            Objects.requireNonNull(submissionId, "submissionId");
+            if (Objects.requireNonNull(taskExecutionId, "taskExecutionId").isBlank()) {
+                throw new IllegalArgumentException("taskExecutionId must not be blank");
+            }
+        }
+    }
+
     public ReliabilityEvent {
         Objects.requireNonNull(eventId, "eventId");
         Objects.requireNonNull(scenarioId, "scenarioId");
@@ -47,6 +71,14 @@ public record ReliabilityEvent(
         Objects.requireNonNull(completionRequest, "completionRequest");
         Objects.requireNonNull(dependency, "dependency");
         Objects.requireNonNull(executionId, "executionId");
+        Objects.requireNonNull(submission, "submission");
+        if ((type == EventType.TASK_SUBMISSION_RESULT) != (submission.orElse(null) instanceof SubmissionResult)
+                || (type == EventType.TASK_EXECUTION_OBSERVED) != (submission.orElse(null) instanceof TaskExecution)) {
+            throw new IllegalArgumentException("Submission evidence must match its event type");
+        }
+        if (submission.isPresent() && (task.isEmpty() || executionId.isEmpty())) {
+            throw new IllegalArgumentException("Submission evidence requires a task and run");
+        }
         if (scenarioId.isBlank()) {
             throw new IllegalArgumentException("scenarioId must not be blank");
         }
@@ -97,6 +129,25 @@ public record ReliabilityEvent(
     public boolean belongsTo(ScenarioRun run) {
         Objects.requireNonNull(run, "run");
         return scenarioId.equals(run.scenarioId()) && run.executionId().equals(executionId.orElse(null));
+    }
+
+    public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
+                            Optional<TaskHandle> task, Optional<Claim> claim, String detail,
+                            Optional<TaskSnapshot> taskSnapshot, Optional<CompletionRequest> completionRequest,
+                            Optional<TaskDependency> dependency, Optional<UUID> executionId) {
+        this(eventId, scenarioId, type, timestamp, task, claim, detail, taskSnapshot, completionRequest,
+                dependency, executionId, Optional.empty());
+    }
+
+    public static ReliabilityEvent submission(ScenarioRun run, TaskHandle task, Instant timestamp,
+                                               SubmissionEvidence evidence) {
+        EventType type = switch (evidence) {
+            case SubmissionResult result -> EventType.TASK_SUBMISSION_RESULT;
+            case TaskExecution execution -> EventType.TASK_EXECUTION_OBSERVED;
+        };
+        return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), type, timestamp, Optional.of(task),
+                Optional.empty(), type.name(), Optional.empty(), Optional.empty(), Optional.empty(),
+                Optional.of(run.executionId()), Optional.of(evidence));
     }
 
     public static ReliabilityEvent create(ScenarioRun run, EventType type, Instant timestamp,
