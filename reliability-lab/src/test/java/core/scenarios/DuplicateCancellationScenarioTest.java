@@ -56,7 +56,7 @@ class DuplicateCancellationScenarioTest {
         NO_FIRST_RECEIPT, NO_FIRST_DECISION, NO_RECEIPT, NO_DECISION, NO_TRANSITION, NO_REPLAY_READ,
         NO_FINAL, NO_CONFLICT_RECEIPT, NO_CONFLICT_DECISION, COPIED_EVIDENCE,
         WRONG_ID, WRONG_GRANT, OTHER_ACTIVE, STALE, STALE_OVERWRITE, AMBIGUOUS,
-        PARALLEL, PARALLEL_TWICE, SHARED, INTERRUPT
+        PARALLEL, PARALLEL_TWICE, SHARED, INTERRUPT, AMBIGUOUS_FIRST_DECISION
     }
 
     @ParameterizedTest
@@ -124,6 +124,68 @@ class DuplicateCancellationScenarioTest {
         var result = runner.execute(SERIAL, new Target(Mode.ACCEPT_CONFLICT));
         assertEquals(CANCEL, result.events().getLast().taskSnapshot().orElseThrow());
         assertEquals(FAIL, result.invariantResult().status());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Mode.class, names = {"NORMAL", "TWICE", "STALE_OVERWRITE"})
+    void collisionExcludesOnlyTheDisputedIdAndPreservesIndependentViolations(Mode mode)
+            throws InterruptedException {
+        var target = new Target(mode);
+        target.collisionId = UUID.randomUUID();
+        var result = runner.execute(SERIAL, target);
+        var events = result.events();
+        var verdict = result.invariantResult();
+        assertEquals(mode == Mode.NORMAL ? INCONCLUSIVE : FAIL, verdict.status());
+        assertTrue(events.stream().noneMatch(e -> e.eventId().equals(target.collisionId)));
+        assertFalse(verdict.evidenceEventIds().contains(target.collisionId));
+        assertEquals(1, events.stream().filter(e -> e.type() == EVENT_ID_COLLISION).count());
+        assertEquals(3, events.stream().filter(e -> e.type() == COMPLETION_RECEIVED).count());
+        if (mode == Mode.TWICE) {
+            var transitions = events.stream().filter(e -> e.type() == TASK_COMPLETED)
+                    .map(ReliabilityEvent::eventId).toList();
+            assertEquals(2, transitions.size());
+            assertEquals(transitions, verdict.evidenceEventIds());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Mode.class, names = {"NO_FIRST_DECISION", "AMBIGUOUS_FIRST_DECISION"})
+    void acceptedSuccessConflictsWithConfirmedCancellationEvenWithoutAClearDecision(Mode mode)
+            throws InterruptedException {
+        var target = new Target(mode);
+        target.acceptConflict = true;
+        var result = runner.execute(SERIAL, target);
+        var transition = result.events().stream().filter(e -> e.type() == TASK_COMPLETED).findFirst().orElseThrow();
+        var acceptance = result.events().stream().filter(e -> e.type() == COMPLETION_ACCEPTED)
+                .filter(e -> e.completionRequest().orElseThrow().proposedResult().state() == SUCCEEDED)
+                .findFirst().orElseThrow();
+        assertEquals(CANCEL, transition.taskSnapshot().orElseThrow());
+        assertEquals(transition.claim(), acceptance.claim());
+        assertEquals(CANCEL, result.events().getLast().taskSnapshot().orElseThrow());
+        assertEquals(FAIL, result.invariantResult().status());
+        assertTrue(result.invariantResult().evidenceEventIds().containsAll(
+                List.of(transition.eventId(), acceptance.eventId())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void separateStateReadRequiresATransitionFromTheOriginalGrant(boolean sameGrant) throws InterruptedException {
+        var target = new Target(Mode.NO_FIRST_DECISION);
+        target.transitionClaim = sameGrant ? OWNER : OTHER;
+        target.separateRead = true;
+        target.acceptConflict = true;
+        var result = runner.execute(SERIAL, target);
+        assertTrue(result.events().stream().filter(e -> e.type() == TASK_COMPLETED)
+                .findFirst().orElseThrow().taskSnapshot().isEmpty());
+        assertEquals(sameGrant ? FAIL : INCONCLUSIVE, result.invariantResult().status());
+    }
+
+    @Test
+    void cancellationByAnotherGrantCannotEstablishConflictingAcceptance() throws InterruptedException {
+        var target = new Target(Mode.NO_FIRST_DECISION);
+        target.transitionClaim = OTHER;
+        target.acceptConflict = true;
+        assertEquals(INCONCLUSIVE, runner.execute(SERIAL, target).invariantResult().status());
     }
 
     @ParameterizedTest
@@ -215,9 +277,14 @@ class DuplicateCancellationScenarioTest {
         final AtomicInteger started = new AtomicInteger();
         final InterruptedException interruption = new InterruptedException("Cancelled delivery");
         volatile boolean stopped;
+        UUID collisionId;
+        Claim transitionClaim = OWNER;
+        boolean separateRead;
+        boolean acceptConflict;
 
         Target(Mode mode) {
             this.mode = mode;
+            acceptConflict = mode == Mode.ACCEPT_CONFLICT;
             if (mode == Mode.PARALLEL || mode == Mode.PARALLEL_TWICE || mode == Mode.INTERRUPT) {
                 operations.add(CONCURRENT_COMPLETION);
             }
@@ -273,6 +340,12 @@ class DuplicateCancellationScenarioTest {
             synchronized (state) {
                 boolean first = state.calls.isEmpty();
                 state.calls.add(request);
+                if (collisionId != null) {
+                    // Reuse the initial RUNNING observation ID for terminal data on a later read.
+                    history.record(new ReliabilityEvent(collisionId, run.scenarioId(), TASK_SNAPSHOT_OBSERVED,
+                            Instant.EPOCH, Optional.of(TASK), Optional.empty(), "Stored task",
+                            Optional.of(state.stored), Optional.empty(), Optional.empty(), Optional.of(run.executionId())));
+                }
                 if (!first && mode == Mode.COPIED_EVIDENCE) {
                     // A second read of the first receipt and decision cannot establish a new delivery.
                     history.eventsForRun(run).forEach(history::record);
@@ -299,11 +372,14 @@ class DuplicateCancellationScenarioTest {
                     if (!stale) {
                         state.stored = CANCEL;
                         if (mode != Mode.NO_TRANSITION) {
-                            completed(run, claim, CANCEL);
+                            completed(run, transitionClaim, CANCEL);
                         }
                     }
                     if (mode != Mode.NO_FIRST_DECISION) {
                         stage(run, stale ? COMPLETION_REJECTED : COMPLETION_ACCEPTED, claim, request, state.stored);
+                    }
+                    if (mode == Mode.AMBIGUOUS_FIRST_DECISION) {
+                        stage(run, COMPLETION_REJECTED, claim, request, state.stored);
                     }
                     return;
                 }
@@ -338,14 +414,17 @@ class DuplicateCancellationScenarioTest {
                 state.stored = request.proposedResult();
             }
             if (mode != Mode.NO_CONFLICT_DECISION) {
-                stage(run, mode == Mode.ACCEPT_CONFLICT ? COMPLETION_ACCEPTED : COMPLETION_REJECTED,
+                stage(run, acceptConflict ? COMPLETION_ACCEPTED : COMPLETION_REJECTED,
                         claim, request, state.stored);
             }
         }
 
         private void completed(ScenarioRun run, Claim claim, TaskSnapshot stored) {
-            var event = ReliabilityEvent.create(run, TASK_COMPLETED, Instant.EPOCH,
-                    Optional.of(TASK), Optional.of(claim), "Terminal transition", stored);
+            var event = separateRead
+                    ? ReliabilityEvent.create(run, TASK_COMPLETED, Instant.EPOCH,
+                            Optional.of(TASK), Optional.of(claim), "Terminal transition")
+                    : ReliabilityEvent.create(run, TASK_COMPLETED, Instant.EPOCH,
+                            Optional.of(TASK), Optional.of(claim), "Terminal transition", stored);
             history.record(event);
             if (mode == Mode.COPY) {
                 history.record(event);

@@ -29,5 +29,7 @@ public enum EventType {
     /** An independent observation of stored task data. */
     TASK_SNAPSHOT_OBSERVED,
     /** The downstream task requires successful completion of the declared prerequisite. */
-    DEPENDENCY_DECLARED
+    DEPENDENCY_DECLARED,
+    /** Different observations shared an ID. The collector excluded all versions of that ID. */
+    EVENT_ID_COLLISION
 }

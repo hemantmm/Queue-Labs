@@ -16,10 +16,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -111,7 +113,7 @@ public final class DuplicateCompletionScenario {
         private final Duration timeout;
         private final Map<UUID, ReliabilityEvent> seen = new HashMap<>();
         private final EventRecorder history = new EventRecorder();
-        private boolean conflictingIds;
+        private final Set<UUID> conflictingIds = new HashSet<>();
 
         private Experiment(ScenarioRun run, SystemAdapter adapter, Claim grant, Duration timeout) {
             this.run = run;
@@ -136,10 +138,8 @@ public final class DuplicateCompletionScenario {
             var conflict = new CompletionRequest(UUID.randomUUID(), replay.conflict());
             send(conflict);
             observe();
-            // Conflicting UUIDs cannot be cited unambiguously in ScenarioResult.
-            if (!conflictingIds) {
-                history.events().forEach(recorder::record);
-            }
+            // A later read can invalidate an ID already staged by an earlier delivery.
+            history.events().stream().filter(e -> !conflictingIds.contains(e.eventId())).forEach(recorder::record);
         }
 
         private void send(CompletionRequest request) throws InterruptedException {
@@ -169,12 +169,17 @@ public final class DuplicateCompletionScenario {
                 }
                 var prior = seen.putIfAbsent(event.eventId(), event);
                 if (prior != null) {
-                    conflictingIds |= !prior.equals(event);
+                    if (!prior.equals(event) && conflictingIds.add(event.eventId())) {
+                        history.record(ReliabilityEvent.create(run, EVENT_ID_COLLISION, Instant.now(),
+                                Optional.of(grant.task()), Optional.empty(),
+                                "Excluded conflicting observations for event " + event.eventId()));
+                    }
                     continue;
                 }
                 switch (event.type()) {
                     case COMPLETION_RECEIVED, COMPLETION_ACCEPTED, COMPLETION_REJECTED,
-                            TASK_COMPLETED, TASK_SNAPSHOT_OBSERVED, CLAIM_ACQUIRED, OWNERSHIP_REVOKED ->
+                            TASK_COMPLETED, TASK_SNAPSHOT_OBSERVED, CLAIM_ACQUIRED, OWNERSHIP_REVOKED,
+                            EVENT_ID_COLLISION ->
                             history.record(event);
                     default -> { }
                 }
@@ -224,12 +229,14 @@ public final class DuplicateCompletionScenario {
         TaskSnapshot terminal = null;
         Claim owner = null;
         boolean ambiguous = false;
+        boolean collision = false;
         record Grant(TaskHandle task, String ownershipId) {}
         var firstCompletionByGrant = new HashMap<Grant, UUID>();
         int completions = 0;
         for (int i = 0; i < events.size(); i++) {
             var event = events.get(i);
             switch (event.type()) {
+                case EVENT_ID_COLLISION -> collision = true;
                 case CLAIM_ACQUIRED -> {
                     if (owner == null) {
                         owner = event.claim().orElse(null);
@@ -289,6 +296,7 @@ public final class DuplicateCompletionScenario {
         var original = events.get(starts.getFirst()).completionRequest().orElse(null);
         boolean complete = !ambiguous && completions == 1;
         boolean accepted = false;
+        boolean originalCompleted = false;
         for (int i = 0; i < starts.size(); i++) {
             boolean conflict = i == starts.size() - 1;
             int end = conflict ? events.size() : starts.get(i + 1);
@@ -302,6 +310,9 @@ public final class DuplicateCompletionScenario {
                     || request.proposedResult().equals(original.proposedResult()) : !request.equals(original)) {
                 return uncertain;
             }
+            if (!conflict && request.proposedResult().equals(replay.original())) {
+                originalCompleted |= confirmsTransition(window, owner, replay.original());
+            }
             var decision = decision(window, owner, request, concurrent && !conflict);
             if (decision == null) {
                 complete = false;
@@ -310,7 +321,7 @@ public final class DuplicateCompletionScenario {
             if (!conflict && decision.type() == COMPLETION_ACCEPTED) {
                 accepted = true;
             }
-            if (conflict && accepted && decision.type() == COMPLETION_ACCEPTED) {
+            if (conflict && (accepted || originalCompleted) && decision.type() == COMPLETION_ACCEPTED) {
                 return new InvariantResult(INVARIANT, FAIL, "The target accepted conflicting terminal results.", ids);
             }
             var last = window.getLast();
@@ -324,6 +335,10 @@ public final class DuplicateCompletionScenario {
                 complete &= decision.type() == (conflict ? COMPLETION_REJECTED : COMPLETION_ACCEPTED);
             }
         }
+        if (collision) {
+            return new InvariantResult(INVARIANT, INCONCLUSIVE,
+                    "Conflicting observations shared an event ID and were excluded.", ids);
+        }
         if (concurrent) {
             return new InvariantResult(INVARIANT, INCONCLUSIVE,
                     "The shared request ID cannot identify individual overlapping deliveries.", ids);
@@ -333,6 +348,34 @@ public final class DuplicateCompletionScenario {
         }
         return new InvariantResult(INVARIANT, PASS,
                 "The repeated request preserved one terminal result and the conflicting request was rejected.", ids);
+    }
+
+    /** The transition can carry its own state or be confirmed by a subsequent read in this delivery. */
+    private static boolean confirmsTransition(List<ReliabilityEvent> window, Claim owner, TaskSnapshot expected) {
+        if (!owner.task().equals(expected.task())) {
+            return false;
+        }
+        boolean transitioned = false;
+        for (var event : window) {
+            if (!owner.task().equals(event.task().orElse(null))) {
+                continue;
+            }
+            if (event.type() == CLAIM_ACQUIRED || event.type() == OWNERSHIP_REVOKED) {
+                transitioned = false;
+                continue;
+            }
+            if (event.type() == TASK_COMPLETED) {
+                transitioned = event.claim().map(Claim::ownershipId).filter(owner.ownershipId()::equals).isPresent();
+            } else if (event.type() != TASK_SNAPSHOT_OBSERVED) {
+                continue;
+            } else if (event.claim().isPresent() && !event.claim().get().ownershipId().equals(owner.ownershipId())) {
+                transitioned = false;
+            }
+            if (transitioned && event.taskSnapshot().filter(s -> s.state() == expected.state()).isPresent()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A race can establish acceptance of the proposal without identifying which copy won. */
