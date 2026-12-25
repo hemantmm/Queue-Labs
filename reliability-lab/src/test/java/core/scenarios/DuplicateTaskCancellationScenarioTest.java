@@ -90,9 +90,32 @@ class DuplicateTaskCancellationScenarioTest {
     void excludesDisputedIdsAndRetainsIndependentTransitions(Mode mode) throws Exception {
         var target = new Target(mode);
         var result = runner.execute(SERIAL, target);
-        assertEquals(mode == Mode.COLLISION ? INCONCLUSIVE : FAIL, result.invariantResult().status());
+        var disputed = target.history.eventsForRun(result.run()).stream()
+                .filter(e -> e.eventId().equals(target.disputed)).toList();
+        assertEquals(List.of(CANCEL, snapshot(FAILED)),
+                disputed.stream().map(e -> e.taskSnapshot().orElseThrow()).toList());
         assertTrue(result.events().stream().noneMatch(e -> e.eventId().equals(target.disputed)));
+        assertFalse(result.invariantResult().evidenceEventIds().contains(target.disputed));
         assertEquals(1, result.events().stream().filter(e -> e.type() == EVENT_ID_COLLISION).count());
+        assertEquals(mode == Mode.COLLISION ? INCONCLUSIVE : FAIL, result.invariantResult().status());
+        if (mode == Mode.COLLISION_AND_TWICE) {
+            var transitions = result.events().stream().filter(e -> e.type() == TASK_COMPLETED)
+                    .map(ReliabilityEvent::eventId).toList();
+            assertEquals(2, transitions.size());
+            assertEquals(transitions, result.invariantResult().evidenceEventIds());
+        }
+    }
+
+    @Test
+    void laterAcceptanceCannotJustifyAnEarlierTransition() throws Exception {
+        var result = runner.execute(RACE, new Target(Mode.TRANSITION_BEFORE_ACCEPTANCE));
+        var events = result.events();
+        assertEquals(List.of(COMPLETION_RECEIVED, COMPLETION_RECEIVED, COMPLETION_REJECTED,
+                        TASK_COMPLETED, COMPLETION_ACCEPTED, TASK_SNAPSHOT_OBSERVED),
+                events.stream().skip(4).map(ReliabilityEvent::type).toList());
+        assertNotEquals(events.get(6).completionRequest(), events.get(8).completionRequest());
+        assertEquals(CANCEL, events.getLast().taskSnapshot().orElseThrow());
+        assertEquals(INCONCLUSIVE, result.invariantResult().status());
     }
 
     @ParameterizedTest
@@ -150,7 +173,8 @@ class DuplicateTaskCancellationScenarioTest {
         ERROR, TRANSIENT, RETAIN_OWNER, NO_RECEIPT, NO_FIRST_DECISION, NO_DECISION, RECEIPTS_ONLY, EXTRA_RECEIPT,
         CONTRADICTORY, WRONG_ID, WRONG_GRANT, WRONG_PROPOSAL, NO_TRANSITION, ACCEPT_ONLY, REVOKE_ONLY, NO_FINAL,
         UNKNOWN_FINAL, NO_OVERLAP, OTHER_TRANSITION, COLLISION, COLLISION_AND_TWICE, PARALLEL, PARALLEL_ACCEPT,
-        PARALLEL_TWICE, SHARED, INTERRUPT, CACHED_NO_FINAL, CONFLICTING_TRANSITION, LATE_RUNNING, REJECT_FIRST
+        PARALLEL_TWICE, SHARED, INTERRUPT, CACHED_NO_FINAL, CONFLICTING_TRANSITION, LATE_RUNNING, REJECT_FIRST,
+        TRANSITION_BEFORE_ACCEPTANCE
     }
 
     private static final class State {
@@ -208,7 +232,7 @@ class DuplicateTaskCancellationScenarioTest {
                 return;
             }
             boolean parallel = mode == Mode.PARALLEL || mode == Mode.PARALLEL_ACCEPT
-                    || mode == Mode.PARALLEL_TWICE || mode == Mode.REJECT_FIRST;
+                    || mode == Mode.PARALLEL_TWICE || mode == Mode.REJECT_FIRST || mode == Mode.TRANSITION_BEFORE_ACCEPTANCE;
             if (parallel) stage(run, COMPLETION_RECEIVED, grant, request);
             if (parallel || (mode == Mode.SHARED && state.calls == 0)) {
                 both.countDown();
@@ -216,6 +240,15 @@ class DuplicateTaskCancellationScenarioTest {
             }
             synchronized (state) {
                 boolean first = ++state.calls == 1;
+                if (mode == Mode.TRANSITION_BEFORE_ACCEPTANCE) {
+                    stage(run, first ? COMPLETION_REJECTED : COMPLETION_ACCEPTED, grant, request);
+                    if (first) {
+                        state.stored = CANCEL;
+                        history.record(ReliabilityEvent.create(run, TASK_COMPLETED, Instant.EPOCH,
+                                Optional.of(TASK), Optional.of(grant), "Before acceptance", CANCEL));
+                    }
+                    return;
+                }
                 if (first && mode == Mode.REJECT_FIRST) {
                     stage(run, COMPLETION_REJECTED, grant, request);
                     return;

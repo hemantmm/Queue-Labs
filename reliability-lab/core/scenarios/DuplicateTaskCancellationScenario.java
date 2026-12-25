@@ -207,7 +207,8 @@ public final class DuplicateTaskCancellationScenario {
                         return new InvariantResult(INVARIANT, FAIL, "Two terminal transitions for one grant.",
                                 List.of(transition, event.eventId()));
                     } else {
-                        ambiguous |= received.isEmpty() || !event.claim().equals(owner);
+                        // TASK_COMPLETED has no request ID. A later acceptance cannot explain this transition.
+                        ambiguous |= !accepted || !event.claim().equals(owner);
                         transition = event.eventId();
                     }
                 }
