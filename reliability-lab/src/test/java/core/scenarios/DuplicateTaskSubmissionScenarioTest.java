@@ -7,9 +7,11 @@ import core.events.EventRecorder;
 import core.events.ReliabilityEvent;
 import core.events.ReliabilityEvent.SubmissionResult;
 import core.events.ReliabilityEvent.TaskExecution;
+import core.invariants.InvariantStatus;
 import core.model.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -80,6 +82,44 @@ class DuplicateTaskSubmissionScenarioTest {
     @Test
     void alreadyCompletedTaskKeepsItsResult() throws Exception {
         assertEquals(PASS, runner.execute(SERIAL, new Target(Mode.TERMINAL)).invariantResult().status());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"RUNNING, FAIL", "PENDING, FAIL", "UNKNOWN, INCONCLUSIVE", ", INCONCLUSIVE", "SUCCEEDED, PASS"})
+    void completionDiscoveredAfterFinalRead(TaskState state, InvariantStatus expected) throws Exception {
+        var target = new Target(Mode.CACHED) {
+            private boolean publishCompletion;
+
+            @Override
+            public TaskSnapshot observeTask(ScenarioRun run, TaskHandle task) {
+                if (counts.get(run).get() == 1) return super.observeTask(run, task);
+                publishCompletion = true;
+                if (state == null) return null;
+                return state == RUNNING ? running(A)
+                        : new TaskSnapshot(task, state, Optional.empty(), Map.of(), Optional.empty());
+            }
+
+            @Override
+            public List<ReliabilityEvent> eventsForRun(ScenarioRun run) {
+                if (publishCompletion) {
+                    publishCompletion = false;
+                    history.record(ReliabilityEvent.create(run, TASK_COMPLETED, Instant.EPOCH,
+                            Optional.of(TASK), Optional.of(A), "Completion discovered after final read"));
+                }
+                return super.eventsForRun(run);
+            }
+        };
+        var result = runner.execute(SERIAL, target);
+        var events = result.events();
+        assertEquals(TASK_COMPLETED, events.getLast().type());
+        var preceding = events.get(events.size() - 2);
+        if (state == null) {
+            assertEquals(CLAIM_ACQUIRED, preceding.type());
+        } else {
+            assertEquals(TASK_SNAPSHOT_OBSERVED, preceding.type());
+            assertEquals(state, preceding.taskSnapshot().orElseThrow().state());
+        }
+        assertEquals(expected, result.invariantResult().status());
     }
 
     @ParameterizedTest
@@ -208,7 +248,7 @@ class DuplicateTaskSubmissionScenarioTest {
         public List<ReliabilityEvent> eventsForRun(ScenarioRun run) { return history.events(); }
     }
 
-    private static final class Target extends LegacyTarget {
+    private static class Target extends LegacyTarget {
         final Mode mode;
         final Map<ScenarioRun, AtomicInteger> counts = new ConcurrentHashMap<>();
         final CountDownLatch ready = new CountDownLatch(2);

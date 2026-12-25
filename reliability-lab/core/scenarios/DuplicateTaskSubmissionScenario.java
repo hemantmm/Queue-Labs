@@ -231,6 +231,10 @@ public final class DuplicateTaskSubmissionScenario {
                 terminal = snapshot;
             }
         }
+        // The final evidence poll can reveal completion after the last stored-state read.
+        if (completed && last != null && (last.state() == PENDING || last.state() == RUNNING)) {
+            return new InvariantResult(INVARIANT, FAIL, "Final non-terminal state conflicts with completion.", ids);
+        }
         if (uncertain || calls.size() != count || !results.keySet().equals(calls)
                 || !results.containsValue(ACCEPTED) || results.containsValue(INDETERMINATE)
                 || results.entrySet().stream().anyMatch(e -> e.getValue() == ACCEPTED && !resolved.contains(e.getKey()))) {
