@@ -168,6 +168,10 @@ public final class StaleHeartbeatScenario {
                 case HEARTBEAT_RECEIVED, HEARTBEAT_ACCEPTED, HEARTBEAT_REJECTED -> {
                     if (!event.claim().equals(original.claim())
                             || !event.heartbeatRequestId().equals(probe.heartbeatRequestId())) return uncertain;
+                    // Additional receipts or decisions cannot undo a confirmed stale renewal.
+                    if (afterReceipt && event.type() == HEARTBEAT_ACCEPTED) {
+                        return new InvariantResult(INVARIANT, FAIL, "The target received and accepted a stale heartbeat.", ids);
+                    }
                     if (event.type() == HEARTBEAT_RECEIVED) receipts++;
                     else decisions++;
                 }

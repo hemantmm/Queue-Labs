@@ -80,8 +80,30 @@ class StaleHeartbeatScenarioTest {
     }
 
     @ParameterizedTest
+    @EnumSource(value = Mode.class, names = {"TWO_ACCEPTANCES", "ACCEPT_THEN_REJECT", "CONTRADICTORY", "TWO_RECEIPTS"})
+    void correlatedAcceptanceAfterReceiptSurvivesAdditionalEvidence(Mode mode) throws Exception {
+        var result = new Target(mode).execute();
+        var expected = switch (mode) {
+            case TWO_ACCEPTANCES -> List.of(HEARTBEAT_RECEIVED, HEARTBEAT_ACCEPTED, HEARTBEAT_ACCEPTED);
+            case ACCEPT_THEN_REJECT -> List.of(HEARTBEAT_RECEIVED, HEARTBEAT_ACCEPTED, HEARTBEAT_REJECTED);
+            case CONTRADICTORY -> List.of(HEARTBEAT_RECEIVED, HEARTBEAT_REJECTED, HEARTBEAT_ACCEPTED);
+            case TWO_RECEIPTS -> List.of(HEARTBEAT_RECEIVED, HEARTBEAT_RECEIVED, HEARTBEAT_ACCEPTED);
+            default -> throw new AssertionError(mode);
+        };
+        var probe = result.events().stream().filter(e -> e.type() == HEARTBEAT_SUBMITTED).findFirst().orElseThrow();
+        var observations = result.events().stream()
+                .filter(e -> e.type() != HEARTBEAT_SUBMITTED && e.heartbeatRequestId().isPresent()).toList();
+        assertEquals(expected, observations.stream().map(ReliabilityEvent::type).toList());
+        for (var event : observations) {
+            assertEquals(Optional.of(A), event.claim());
+            assertEquals(probe.heartbeatRequestId(), event.heartbeatRequestId());
+        }
+        assertEquals(FAIL, result.invariantResult().status());
+    }
+
+    @ParameterizedTest
     @EnumSource(value = Mode.class, names = {"NO_RECEIPT", "ACCEPT_NO_RECEIPT", "NO_DECISION", "RETURN_ONLY",
-            "CONTRADICTORY", "EARLY_DECISION", "WRONG_REQUEST", "WRONG_GRANT", "UNCORRELATED",
+            "EARLY_ACCEPTANCE", "EARLY_DECISION", "WRONG_REQUEST", "WRONG_GRANT", "UNCORRELATED",
             "NO_BASELINE_LEASE", "NO_FINAL_LEASE", "NO_FINAL", "CHANGED_REVISION", "OTHER_LEASE",
             "OTHER_OWNER", "COLLISION", "EARLY_REVOCATION", "COMPLETED", "ALREADY_INVALID", "ALREADY_RESTORED"})
     void incompleteOrAmbiguousEvidenceCannotEstablishAVerdict(Mode mode) throws Exception {
@@ -196,6 +218,7 @@ class StaleHeartbeatScenarioTest {
     private enum Mode {
         REJECT, ACCEPT, ACCEPT_NO_FINAL, RESTORE, RESTORE_EVENT, OLD_LEASE, REVOKE, INVALIDATE, TRANSIENT,
         ACCEPT_COLLISION, NO_RECEIPT, ACCEPT_NO_RECEIPT, NO_DECISION, RETURN_ONLY, CONTRADICTORY, EARLY_DECISION,
+        TWO_ACCEPTANCES, ACCEPT_THEN_REJECT, TWO_RECEIPTS, EARLY_ACCEPTANCE,
         WRONG_REQUEST, WRONG_GRANT, UNCORRELATED, NO_BASELINE_LEASE, NO_FINAL_LEASE, NO_FINAL, CHANGED_REVISION,
         OTHER_LEASE, OTHER_OWNER, COLLISION, EARLY_REVOCATION, COMPLETED, NO_A, BAD_A, NO_EXPIRY, NO_B, BAD_B,
         REUSED_ID, NOISE, SHARED, INTERRUPT_EXPIRY, INTERRUPT_HEARTBEAT, ERROR, ALREADY_INVALID, ALREADY_RESTORED
@@ -313,18 +336,9 @@ class StaleHeartbeatScenarioTest {
             if (mode == Mode.INTERRUPT_HEARTBEAT) throw new InterruptedException();
             if (mode == Mode.ERROR) throw new IllegalStateException("Adapter failure");
             if (mode == Mode.RETURN_ONLY) return;
-            if (mode == Mode.NOISE) {
-                history.record(ReliabilityEvent.heartbeat(ScenarioRun.start(run.scenarioId()), HEARTBEAT_ACCEPTED,
-                        Instant.EPOCH, A, id, Optional.empty(), "Other run"));
-                history.record(ReliabilityEvent.create(run, TASK_COMPLETED, Instant.EPOCH,
-                        Optional.of(new TaskHandle("other")), Optional.empty(), "Other task"));
-                history.record(ReliabilityEvent.heartbeat(run, HEARTBEAT_ACCEPTED,
-                        Instant.EPOCH, B, id, Optional.empty(), "Other grant"));
-                history.record(ReliabilityEvent.heartbeat(run, HEARTBEAT_ACCEPTED,
-                        Instant.EPOCH, A, UUID.randomUUID(), Optional.empty(), "Other request"));
-            }
             if (mode == Mode.EARLY_REVOCATION) revoke(run);
             if (mode == Mode.EARLY_DECISION) decision(run, claim, id, false);
+            if (mode == Mode.EARLY_ACCEPTANCE) decision(run, claim, id, true);
             if (mode != Mode.NO_RECEIPT && mode != Mode.ACCEPT_NO_RECEIPT) {
                 var before = switch (mode) {
                     case ALREADY_INVALID -> running(B, new Lease(B, "revision-1", INVALIDATED));
@@ -335,6 +349,20 @@ class StaleHeartbeatScenarioTest {
                         Optional.of(before), "Received");
                 history.record(receipt);
                 history.record(receipt);
+                if (mode == Mode.TWO_RECEIPTS) {
+                    history.record(ReliabilityEvent.heartbeat(run, HEARTBEAT_RECEIVED, Instant.MAX, claim, id,
+                            Optional.of(before), "Second receipt"));
+                }
+            }
+            if (mode == Mode.NOISE) {
+                history.record(ReliabilityEvent.heartbeat(ScenarioRun.start(run.scenarioId()), HEARTBEAT_ACCEPTED,
+                        Instant.EPOCH, A, id, Optional.empty(), "Other run"));
+                history.record(ReliabilityEvent.create(run, TASK_COMPLETED, Instant.EPOCH,
+                        Optional.of(new TaskHandle("other")), Optional.empty(), "Other task"));
+                history.record(ReliabilityEvent.heartbeat(run, HEARTBEAT_ACCEPTED,
+                        Instant.EPOCH, B, id, Optional.empty(), "Other grant"));
+                history.record(ReliabilityEvent.heartbeat(run, HEARTBEAT_ACCEPTED,
+                        Instant.EPOCH, A, UUID.randomUUID(), Optional.empty(), "Other request"));
             }
             if (mode == Mode.REVOKE) revoke(run);
             if (mode == Mode.RESTORE_EVENT) {
@@ -356,11 +384,15 @@ class StaleHeartbeatScenarioTest {
             if (mode == Mode.UNCORRELATED) {
                 history.record(ReliabilityEvent.create(run, HEARTBEAT_REJECTED, Instant.EPOCH,
                         Optional.of(TASK), Optional.of(A), "No request ID"));
-            } else if (mode != Mode.NO_DECISION && mode != Mode.EARLY_DECISION) {
-                boolean accepted = mode == Mode.ACCEPT || mode == Mode.ACCEPT_NO_FINAL || mode == Mode.ACCEPT_COLLISION
-                        || mode == Mode.ACCEPT_NO_RECEIPT || run.equals(broken.get());
+            } else if (mode != Mode.NO_DECISION && mode != Mode.EARLY_DECISION && mode != Mode.EARLY_ACCEPTANCE) {
+                boolean accepted = switch (mode) {
+                    case ACCEPT, ACCEPT_NO_FINAL, ACCEPT_COLLISION, ACCEPT_NO_RECEIPT,
+                         TWO_ACCEPTANCES, ACCEPT_THEN_REJECT, TWO_RECEIPTS -> true;
+                    default -> run.equals(broken.get());
+                };
                 decision(run, mode == Mode.WRONG_GRANT ? B : claim, mode == Mode.WRONG_REQUEST ? UUID.randomUUID() : id, accepted);
-                if (mode == Mode.CONTRADICTORY) decision(run, claim, id, true);
+                if (mode == Mode.CONTRADICTORY || mode == Mode.TWO_ACCEPTANCES) decision(run, claim, id, true);
+                if (mode == Mode.ACCEPT_THEN_REJECT) decision(run, claim, id, false);
             }
             if (mode == Mode.SHARED) {
                 both.countDown();
