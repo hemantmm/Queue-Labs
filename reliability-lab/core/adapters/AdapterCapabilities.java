@@ -34,6 +34,12 @@ public record AdapterCapabilities(Set<Capability> supported) {
          * same event IDs when those observations are read again.
          */
         CONCURRENT_HEARTBEAT,
+        /**
+         * Coordinate submitHeartbeat and awaitLeaseExpiry against one target expiry
+         * check. Report its start and finish in target order alongside heartbeat
+         * evidence. Neither a local timer nor starting two calls establishes overlap.
+         */
+        HEARTBEAT_EXPIRY_RACE,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,
