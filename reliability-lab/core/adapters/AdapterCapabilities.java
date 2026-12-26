@@ -26,6 +26,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
         COMPLETION_SUBMISSION,
         /** Deliver a grant-scoped cancellation through {@link SystemAdapter#submitCancellation}. */
         CANCELLATION_SUBMISSION,
+        /** Deliver one explicit probe through {@link SystemAdapter#submitHeartbeat}. */
+        HEARTBEAT_SUBMISSION,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,

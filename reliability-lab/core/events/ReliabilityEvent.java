@@ -36,7 +36,8 @@ public record ReliabilityEvent(
         Optional<CompletionRequest> completionRequest,
         Optional<TaskDependency> dependency,
         Optional<UUID> executionId,
-        Optional<SubmissionEvidence> submission) {
+        Optional<SubmissionEvidence> submission,
+        Optional<UUID> heartbeatRequestId) {
     /** References the TASK_SUBMITTED event for this call within the same run and task. */
     public sealed interface SubmissionEvidence permits SubmissionResult, TaskExecution {
         UUID submissionId();
@@ -72,6 +73,16 @@ public record ReliabilityEvent(
         Objects.requireNonNull(dependency, "dependency");
         Objects.requireNonNull(executionId, "executionId");
         Objects.requireNonNull(submission, "submission");
+        Objects.requireNonNull(heartbeatRequestId, "heartbeatRequestId");
+        if (heartbeatRequestId.isPresent()) {
+            if (claim.isEmpty() || executionId.isEmpty()) {
+                throw new IllegalArgumentException("Correlated heartbeats require a run and grant");
+            }
+            switch (type) {
+                case HEARTBEAT_SUBMITTED, HEARTBEAT_RECEIVED, HEARTBEAT_ACCEPTED, HEARTBEAT_REJECTED -> { }
+                default -> throw new IllegalArgumentException("Heartbeat request ID requires a heartbeat event");
+            }
+        }
         if ((type == EventType.TASK_SUBMISSION_RESULT) != (submission.orElse(null) instanceof SubmissionResult)
                 || (type == EventType.TASK_EXECUTION_OBSERVED) != (submission.orElse(null) instanceof TaskExecution)) {
             throw new IllegalArgumentException("Submission evidence must match its event type");
@@ -129,6 +140,23 @@ public record ReliabilityEvent(
     public boolean belongsTo(ScenarioRun run) {
         Objects.requireNonNull(run, "run");
         return scenarioId.equals(run.scenarioId()) && run.executionId().equals(executionId.orElse(null));
+    }
+
+    public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
+                            Optional<TaskHandle> task, Optional<Claim> claim, String detail,
+                            Optional<TaskSnapshot> taskSnapshot, Optional<CompletionRequest> completionRequest,
+                            Optional<TaskDependency> dependency, Optional<UUID> executionId,
+                            Optional<SubmissionEvidence> submission) {
+        this(eventId, scenarioId, type, timestamp, task, claim, detail, taskSnapshot, completionRequest,
+                dependency, executionId, submission, Optional.empty());
+    }
+
+    /** Receipt snapshots precede processing. Decision snapshots show the resulting stored state. */
+    public static ReliabilityEvent heartbeat(ScenarioRun run, EventType type, Instant timestamp, Claim claim,
+                                             UUID requestId, Optional<TaskSnapshot> snapshot, String detail) {
+        return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), type, timestamp, Optional.empty(),
+                Optional.of(claim), detail, snapshot, Optional.empty(), Optional.empty(),
+                Optional.of(run.executionId()), Optional.empty(), Optional.of(requestId));
     }
 
     public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,

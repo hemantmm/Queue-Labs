@@ -20,6 +20,7 @@ import static core.adapters.AdapterCapabilities.Capability.CANCELLATION_SUBMISSI
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.COMPLETION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
+import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.LEASE_EXPIRY;
 import static core.adapters.AdapterCapabilities.Capability.TASK_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
@@ -68,7 +69,11 @@ public interface SystemAdapter {
         return submitTask(run, task);
     }
 
-    /** Return the observed state and stored data for this task in the supplied run. */
+    /**
+     * Return the observed state and stored data for this task in the supplied run.
+     * Include a lease only when independently read from the target. A running task
+     * or a heartbeat response alone cannot establish the current lease revision.
+     */
     default TaskSnapshot observeTask(ScenarioRun run, TaskHandle task) {
         Objects.requireNonNull(run, "run");
         Objects.requireNonNull(task, "task");
@@ -96,6 +101,22 @@ public interface SystemAdapter {
         Objects.requireNonNull(claim, "claim");
         validateTimeout(timeout);
         throw missingOperation(LEASE_EXPIRY);
+    }
+
+    /**
+     * Deliver one explicit heartbeat under this grant, even after expiry, without
+     * restarting automatic heartbeats. Wait up to timeout for processing. Publish
+     * HEARTBEAT_RECEIVED and HEARTBEAT_ACCEPTED or HEARTBEAT_REJECTED only when
+     * confirmed, using ReliabilityEvent.heartbeat with the exact run, grant and
+     * request ID. Acceptance means a lease renewal. Return alone establishes no outcome.
+     */
+    default void submitHeartbeat(ScenarioRun run, Claim claim, UUID requestId, Duration timeout)
+            throws InterruptedException {
+        Objects.requireNonNull(run, "run");
+        Objects.requireNonNull(claim, "claim");
+        Objects.requireNonNull(requestId, "requestId");
+        validateTimeout(timeout);
+        throw missingOperation(HEARTBEAT_SUBMISSION);
     }
 
     /**
