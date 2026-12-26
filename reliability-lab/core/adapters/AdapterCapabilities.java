@@ -28,6 +28,12 @@ public record AdapterCapabilities(Set<Capability> supported) {
         CANCELLATION_SUBMISSION,
         /** Deliver one explicit probe through {@link SystemAdapter#submitHeartbeat}. */
         HEARTBEAT_SUBMISSION,
+        /**
+         * Support overlapping heartbeat calls on one grant, including identical request IDs.
+         * Report each confirmed delivery's receipt and decision separately, retaining the
+         * same event IDs when those observations are read again.
+         */
+        CONCURRENT_HEARTBEAT,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,

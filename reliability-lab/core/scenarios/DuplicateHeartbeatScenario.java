@@ -37,18 +37,37 @@ public final class DuplicateHeartbeatScenario {
     private DuplicateHeartbeatScenario() {}
 
     public static Scenario create(TaskHandle task, Duration timeout) {
+        return new Scenario(ID, "Deliver the same heartbeat twice and compare the observed lease revisions.",
+                Set.of(TASK_SUBMISSION, CLAIM_OBSERVATION, TASK_OBSERVATION, HEARTBEAT_SUBMISSION, EVIDENCE_COLLECTION),
+                action(task, timeout, 2, Probe::submit), INVARIANT, (events, supported) -> evaluate(events, task));
+    }
+
+    /** Sequential replay has two observation windows. Concurrent replay shares a single window. */
+    @FunctionalInterface
+    interface Window {
+        void deliver(Probe probe) throws InterruptedException;
+    }
+
+    record Probe(ScenarioRun run, SystemAdapter adapter, Claim grant, UUID request, Duration timeout,
+                 EventRecorder history) {
+        void submit() throws InterruptedException {
+            history.record(ReliabilityEvent.heartbeat(run, HEARTBEAT_SUBMITTED, Instant.now(), grant, request,
+                    Optional.empty(), "Deliver heartbeat"));
+            adapter.submitHeartbeat(run, grant, request, timeout);
+        }
+    }
+
+    static Scenario.Action action(TaskHandle task, Duration timeout, int windows, Window window) {
         Objects.requireNonNull(task, "task");
         if (!Objects.requireNonNull(timeout, "timeout").isPositive()) {
             throw new IllegalArgumentException("timeout must be positive");
         }
-        return new Scenario(ID, "Deliver the same heartbeat twice and compare the observed lease revisions.",
-                Set.of(TASK_SUBMISSION, CLAIM_OBSERVATION, TASK_OBSERVATION, HEARTBEAT_SUBMISSION, EVIDENCE_COLLECTION),
-                (run, adapter, recorder) -> execute(run, task, timeout, adapter, recorder),
-                INVARIANT, (events, supported) -> evaluate(events, task));
+        return (run, adapter, recorder) -> execute(run, task, timeout, adapter, recorder, windows, window);
     }
 
     private static void execute(ScenarioRun run, TaskHandle task, Duration timeout,
-                                SystemAdapter adapter, EventRecorder recorder) throws InterruptedException {
+                                SystemAdapter adapter, EventRecorder recorder, int windows, Window window)
+            throws InterruptedException {
         if (adapter.submitTask(run, task).outcome() != ACCEPTED) return;
         recorder.record(ReliabilityEvent.create(run, TASK_SUBMITTED, Instant.now(),
                 Optional.of(task), Optional.empty(), "Task accepted"));
@@ -62,21 +81,20 @@ public final class DuplicateHeartbeatScenario {
         var request = UUID.randomUUID();
         var seen = new HashMap<UUID, ReliabilityEvent>();
         var disputed = new HashSet<UUID>();
-        var staged = new ArrayList<ReliabilityEvent>();
+        var staged = new EventRecorder();
+        var probe = new Probe(run, adapter, grant, request, timeout, staged);
         for (var event : adapter.eventsForRun(run)) {
             if (event.belongsTo(run) && event.task().equals(Optional.of(task))) seen.putIfAbsent(event.eventId(), event);
         }
-        for (int delivery = 1; delivery <= 2; delivery++) {
-            staged.add(ReliabilityEvent.heartbeat(run, HEARTBEAT_SUBMITTED, Instant.now(), grant, request,
-                    Optional.empty(), "Heartbeat delivery " + delivery));
-            adapter.submitHeartbeat(run, grant, request, timeout);
+        for (int i = 1; i <= windows; i++) {
+            window.deliver(probe);
             var stored = adapter.observeTask(run, task);
             for (var event : adapter.eventsForRun(run)) {
                 if (!event.belongsTo(run) || !event.task().equals(Optional.of(task))) continue;
                 var prior = seen.putIfAbsent(event.eventId(), event);
                 if (prior != null) {
                     if (!prior.equals(event) && disputed.add(event.eventId())) {
-                        staged.add(ReliabilityEvent.create(run, EVENT_ID_COLLISION, Instant.now(),
+                        staged.record(ReliabilityEvent.create(run, EVENT_ID_COLLISION, Instant.now(),
                                 Optional.of(task), Optional.empty(), "Excluded disputed ID " + event.eventId()));
                     }
                     continue;
@@ -85,23 +103,23 @@ public final class DuplicateHeartbeatScenario {
                     case HEARTBEAT_RECEIVED, HEARTBEAT_REJECTED, HEARTBEAT_ACCEPTED -> {
                         // A competing renewal on this grant can make an intervening change unattributable.
                         if (event.claim().equals(Optional.of(grant)) && (event.type() == HEARTBEAT_ACCEPTED
-                                || event.heartbeatRequestId().equals(Optional.of(request)))) staged.add(event);
+                                || event.heartbeatRequestId().equals(Optional.of(request)))) staged.record(event);
                     }
                     case OWNERSHIP_REVOKED, CLAIM_ACQUIRED, TASK_REASSIGNED, TASK_COMPLETED, EVENT_ID_COLLISION ->
-                            staged.add(event);
+                            staged.record(event);
                     default -> { }
                 }
             }
             if (stored != null && task.equals(stored.task())) {
-                staged.add(ReliabilityEvent.create(run, TASK_SNAPSHOT_OBSERVED, Instant.now(),
-                        Optional.of(task), Optional.empty(), "Independent read after delivery " + delivery, stored));
+                staged.record(ReliabilityEvent.create(run, TASK_SNAPSHOT_OBSERVED, Instant.now(),
+                        Optional.of(task), Optional.empty(), "Independent lease read after window " + i, stored));
             }
         }
-        // The second poll can dispute an ID first seen during the first delivery.
-        staged.stream().filter(e -> !disputed.contains(e.eventId())).forEach(recorder::record);
+        // A later observation can dispute a previously staged ID.
+        staged.events().stream().filter(e -> !disputed.contains(e.eventId())).forEach(recorder::record);
     }
 
-    private static String revision(TaskSnapshot snapshot, Claim grant) {
+    static String revision(TaskSnapshot snapshot, Claim grant) {
         if (snapshot == null || snapshot.state() != RUNNING || !snapshot.activeClaim().equals(Optional.of(grant))) {
             return null;
         }
