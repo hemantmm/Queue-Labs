@@ -79,8 +79,9 @@ public record ReliabilityEvent(
                 throw new IllegalArgumentException("Correlated heartbeats require a run and grant");
             }
             switch (type) {
-                case HEARTBEAT_SUBMITTED, HEARTBEAT_RECEIVED, HEARTBEAT_ACCEPTED, HEARTBEAT_REJECTED -> { }
-                default -> throw new IllegalArgumentException("Heartbeat request ID requires a heartbeat event");
+                case HEARTBEAT_SUBMITTED, HEARTBEAT_RECEIVED, HEARTBEAT_ACCEPTED, HEARTBEAT_REJECTED,
+                     REASSIGNMENT_STARTED, REASSIGNMENT_FINISHED -> { }
+                default -> throw new IllegalArgumentException("Event cannot carry a heartbeat request ID");
             }
         }
         if ((type == EventType.TASK_SUBMISSION_RESULT) != (submission.orElse(null) instanceof SubmissionResult)
@@ -151,7 +152,10 @@ public record ReliabilityEvent(
                 dependency, executionId, submission, Optional.empty());
     }
 
-    /** Receipt snapshots precede processing. Decision snapshots show the resulting stored state. */
+    /**
+     * Receipt snapshots precede processing. Decision snapshots show the resulting stored state.
+     * Racing reassignment boundaries use the same heartbeat request ID and original grant.
+     */
     public static ReliabilityEvent heartbeat(ScenarioRun run, EventType type, Instant timestamp, Claim claim,
                                              UUID requestId, Optional<TaskSnapshot> snapshot, String detail) {
         return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), type, timestamp, Optional.empty(),

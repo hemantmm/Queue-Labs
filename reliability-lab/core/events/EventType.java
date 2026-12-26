@@ -11,6 +11,14 @@ public enum EventType {
     WORKER_FAILED,
     OWNERSHIP_REVOKED,
     TASK_REASSIGNED,
+    /** Target began a reassignment attempt against the original grant and lease in the snapshot. */
+    REASSIGNMENT_STARTED,
+    /**
+     * Target finished the attempt, including when ownership stayed unchanged. The event
+     * claim identifies the original grant. The snapshot identifies the resulting owner
+     * and may report the independently checked lease of either grant.
+     */
+    REASSIGNMENT_FINISHED,
     COMPLETION_SUBMITTED,
     /** Receipt of the completion request by the execution system is confirmed. */
     COMPLETION_RECEIVED,

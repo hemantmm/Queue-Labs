@@ -20,6 +20,7 @@ import static core.adapters.AdapterCapabilities.Capability.CANCELLATION_SUBMISSI
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.COMPLETION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
+import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_REASSIGNMENT_RACE;
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.LEASE_EXPIRY;
 import static core.adapters.AdapterCapabilities.Capability.TASK_OBSERVATION;
@@ -117,6 +118,26 @@ public interface SystemAdapter {
         Objects.requireNonNull(requestId, "requestId");
         validateTimeout(timeout);
         throw missingOperation(HEARTBEAT_SUBMISSION);
+    }
+
+    /**
+     * Exercise one target reassignment attempt against this active lease revision
+     * while submitHeartbeat runs. The heartbeat UUID links the two observations.
+     * Report REASSIGNMENT_STARTED and REASSIGNMENT_FINISHED in target order via
+     * ReliabilityEvent.heartbeat, using the original grant on both. Confirm release
+     * of the old grant by observing its lease at finish or reporting OWNERSHIP_REVOKED.
+     * Honor interruption and the timeout. Returning alone proves no transfer.
+     */
+    default void attemptReassignment(ScenarioRun run, TaskSnapshot.Lease lease, UUID heartbeatRequestId,
+                                     Duration timeout) throws InterruptedException {
+        Objects.requireNonNull(run, "run");
+        Objects.requireNonNull(lease, "lease");
+        Objects.requireNonNull(heartbeatRequestId, "heartbeatRequestId");
+        validateTimeout(timeout);
+        if (lease.status() != TaskSnapshot.Lease.Status.ACTIVE) {
+            throw new IllegalArgumentException("Reassignment requires an initially active lease");
+        }
+        throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE);
     }
 
     /**

@@ -40,6 +40,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
          * evidence. Neither a local timer nor starting two calls establishes overlap.
          */
         HEARTBEAT_EXPIRY_RACE,
+        /** Overlap submitHeartbeat with attemptReassignment and report both operations in target order. */
+        HEARTBEAT_REASSIGNMENT_RACE,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,
