@@ -38,7 +38,26 @@ public record ReliabilityEvent(
         Optional<TaskDependency> dependency,
         Optional<UUID> executionId,
         Optional<SubmissionEvidence> submission,
-        Optional<UUID> heartbeatRequestId) {
+        Optional<UUID> heartbeatRequestId,
+        Optional<Reassignment> reassignment) {
+    /** A finish reports this attempt's effect independently of the owner visible in its snapshot. */
+    public record Reassignment(UUID requestId, Effect effect, Optional<Claim> replacement) {
+        public enum Effect { UNKNOWN, NO_EFFECT, TRANSFERRED }
+
+        public Reassignment {
+            Objects.requireNonNull(requestId, "requestId");
+            Objects.requireNonNull(effect, "effect");
+            Objects.requireNonNull(replacement, "replacement");
+            if ((effect == Effect.TRANSFERRED) != replacement.isPresent()) {
+                throw new IllegalArgumentException("Only a confirmed transfer identifies a replacement grant");
+            }
+        }
+
+        public static Reassignment pending(UUID requestId) {
+            return new Reassignment(requestId, Effect.UNKNOWN, Optional.empty());
+        }
+    }
+
     /** References the TASK_SUBMITTED event for this call within the same run and task. */
     public sealed interface SubmissionEvidence permits SubmissionResult, TaskExecution {
         UUID submissionId();
@@ -75,6 +94,29 @@ public record ReliabilityEvent(
         Objects.requireNonNull(executionId, "executionId");
         Objects.requireNonNull(submission, "submission");
         Objects.requireNonNull(heartbeatRequestId, "heartbeatRequestId");
+        Objects.requireNonNull(reassignment, "reassignment");
+        if (type == EventType.REASSIGNMENT_SUBMITTED && reassignment.isEmpty()) {
+            throw new IllegalArgumentException("Reassignment submission requires a request ID");
+        }
+        if (reassignment.isPresent()) {
+            var attempt = reassignment.get();
+            if (executionId.isEmpty() || claim.isEmpty() || heartbeatRequestId.isPresent() || completionRequest.isPresent()) {
+                throw new IllegalArgumentException("Reassignment requires a run, original grant and one request");
+            }
+            switch (type) {
+                case REASSIGNMENT_SUBMITTED, REASSIGNMENT_STARTED, OWNERSHIP_REVOKED -> {
+                    if (attempt.effect() != Reassignment.Effect.UNKNOWN) {
+                        throw new IllegalArgumentException("Only a reassignment finish can report the effect");
+                    }
+                }
+                case REASSIGNMENT_FINISHED -> {
+                    if (attempt.replacement().isPresent() && !attempt.replacement().get().task().equals(claim.get().task())) {
+                        throw new IllegalArgumentException("Replacement grant must belong to the original task");
+                    }
+                }
+                default -> throw new IllegalArgumentException("Unexpected reassignment evidence for " + type);
+            }
+        }
         if (heartbeatRequestId.isPresent()) {
             if (claim.isEmpty() || executionId.isEmpty()) {
                 throw new IllegalArgumentException("Correlated heartbeats require a run and grant");
@@ -146,6 +188,23 @@ public record ReliabilityEvent(
     public boolean belongsTo(ScenarioRun run) {
         Objects.requireNonNull(run, "run");
         return scenarioId.equals(run.scenarioId()) && run.executionId().equals(executionId.orElse(null));
+    }
+
+    /** Retain the original constructor for heartbeat and terminal-operation races. */
+    public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
+                            Optional<TaskHandle> task, Optional<Claim> claim, String detail,
+                            Optional<TaskSnapshot> taskSnapshot, Optional<CompletionRequest> completionRequest,
+                            Optional<TaskDependency> dependency, Optional<UUID> executionId,
+                            Optional<SubmissionEvidence> submission, Optional<UUID> heartbeatRequestId) {
+        this(eventId, scenarioId, type, timestamp, task, claim, detail, taskSnapshot, completionRequest,
+                dependency, executionId, submission, heartbeatRequestId, Optional.empty());
+    }
+
+    public static ReliabilityEvent reassignment(ScenarioRun run, EventType type, Instant timestamp, Claim original,
+                                                Reassignment attempt, Optional<TaskSnapshot> snapshot, String detail) {
+        return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), type, timestamp, Optional.empty(),
+                Optional.of(original), detail, snapshot, Optional.empty(), Optional.empty(),
+                Optional.of(run.executionId()), Optional.empty(), Optional.empty(), Optional.of(attempt));
     }
 
     public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,

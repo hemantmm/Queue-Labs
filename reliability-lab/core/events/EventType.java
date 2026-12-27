@@ -11,6 +11,8 @@ public enum EventType {
     WORKER_FAILED,
     OWNERSHIP_REVOKED,
     TASK_REASSIGNED,
+    /** The lab issued one independently identified reassignment request. */
+    REASSIGNMENT_SUBMITTED,
     /** Target began a reassignment attempt against the original grant and lease in the snapshot. */
     REASSIGNMENT_STARTED,
     /**

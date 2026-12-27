@@ -22,6 +22,7 @@ import static core.adapters.AdapterCapabilities.Capability.CANCELLATION_SUBMISSI
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.COMPLETION_REASSIGNMENT_RACE;
 import static core.adapters.AdapterCapabilities.Capability.COMPLETION_SUBMISSION;
+import static core.adapters.AdapterCapabilities.Capability.CONCURRENT_REASSIGNMENT;
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_REASSIGNMENT_RACE;
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_SUBMISSION;
@@ -124,8 +125,15 @@ public interface SystemAdapter {
     }
 
     /**
-     * Exercise one target reassignment attempt against this active lease revision
-     * while submitHeartbeat, submitCompletion or submitCancellation runs. The UUID identifies the competing
+     * Exercise one target reassignment attempt against this active lease revision.
+     * For CONCURRENT_REASSIGNMENT the UUID identifies this attempt. Allow two calls
+     * with different IDs to overlap. Use ReliabilityEvent.reassignment with the
+     * supplied ID and original grant on each target start and finish. Report only
+     * the grant actually established by that call as its effect. A rejected call
+     * may observe the winner's grant in its snapshot. Report UNKNOWN if attribution
+     * is unavailable. Correlate a separate revocation with the releasing attempt.
+     *
+     * For races with submitHeartbeat, submitCompletion or submitCancellation the UUID identifies the competing
      * request. Report REASSIGNMENT_STARTED and REASSIGNMENT_FINISHED in target order
      * with the original grant on both. Use ReliabilityEvent.heartbeat for a heartbeat
      * or ReliabilityEvent.completion with the exact competing CompletionRequest for
@@ -146,7 +154,7 @@ public interface SystemAdapter {
             throw new IllegalArgumentException("Reassignment requires an initially active lease");
         }
         throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE, COMPLETION_REASSIGNMENT_RACE,
-                CANCELLATION_REASSIGNMENT_RACE);
+                CANCELLATION_REASSIGNMENT_RACE, CONCURRENT_REASSIGNMENT);
     }
 
     /**

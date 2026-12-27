@@ -46,6 +46,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
         COMPLETION_REASSIGNMENT_RACE,
         /** Overlap submitCancellation with attemptReassignment and report both operations in target order. */
         CANCELLATION_REASSIGNMENT_RACE,
+        /** Overlap two independently identified reassignment attempts against one active lease. */
+        CONCURRENT_REASSIGNMENT,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,
