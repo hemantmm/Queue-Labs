@@ -74,6 +74,31 @@ class LeaseRenewalReassignmentRaceScenarioTest {
     }
 
     @ParameterizedTest
+    @EnumSource(value = Mode.class, names = {"REVOKED_BEFORE_START", "REVOKED_AFTER_FINISH", "INVALIDATED_AFTER_FINISH"})
+    void releaseOutsideTheAttemptCannotEstablishTransfer(Mode mode) throws Exception {
+        var result = new Target(mode).execute();
+        var events = result.events();
+        var types = events.stream().map(ReliabilityEvent::type).toList();
+        int start = types.indexOf(REASSIGNMENT_STARTED);
+        int finish = types.indexOf(REASSIGNMENT_FINISHED);
+        int release = types.indexOf(mode == Mode.INVALIDATED_AFTER_FINISH ? TASK_SNAPSHOT_OBSERVED : OWNERSHIP_REVOKED);
+        assertTrue(start >= 0 && finish > start && release >= 0);
+        assertTrue(mode == Mode.REVOKED_BEFORE_START ? release < start : release > finish);
+        assertEquals(A, events.get(release).claim().orElseThrow());
+        assertEquals(TRANSFERRED, events.get(finish).taskSnapshot().orElseThrow());
+        assertTrue(types.indexOf(HEARTBEAT_REJECTED) > finish);
+        assertEquals(TRANSFERRED, events.getLast().taskSnapshot().orElseThrow());
+        assertEquals(INCONCLUSIVE, result.invariantResult().status(), mode.name());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Mode.class, names = {"COMPETING_START", "COMPETING_START_WITH_INVALIDATION"})
+    void overlappingAttemptsRequireReleaseOnTheCorrelatedFinish(Mode mode) throws Exception {
+        var result = new Target(mode).execute();
+        assertEquals(mode == Mode.COMPETING_START ? INCONCLUSIVE : PASS, result.invariantResult().status());
+    }
+
+    @ParameterizedTest
     @EnumSource(value = Mode.class, names = {"DOUBLE", "DOUBLE_NO_READ", "LATE_RENEWAL", "BOTH_ACTIVE",
             "OLD_LEASE_STILL_ACTIVE", "RESTORED", "RESTORED_EVENT", "TRANSIENT_RESTORE", "INVALID_FINAL"})
     void detectsConflictingOwnershipOrRenewal(Mode mode) throws Exception {
@@ -167,6 +192,8 @@ class LeaseRenewalReassignmentRaceScenarioTest {
 
     private enum Mode {
         RENEW, TRANSFER, REVOCATION, ECHO, NOISE, DOUBLE, DOUBLE_NO_READ, LATE_RENEWAL, BOTH_ACTIVE,
+        REVOKED_BEFORE_START, REVOKED_AFTER_FINISH, INVALIDATED_AFTER_FINISH,
+        COMPETING_START, COMPETING_START_WITH_INVALIDATION,
         OLD_LEASE_STILL_ACTIVE, RESTORED, RESTORED_EVENT, TRANSIENT_RESTORE, INVALID_FINAL,
         NO_SUBMIT, NO_CLAIM, NO_LEASE, NO_RECEIPT, NO_DECISION, NO_START, NO_FINISH,
         WRONG_START, WRONG_FINISH, WRONG_GRANT, WRONG_REQUEST, WRONG_RUN, WRONG_BASELINE,
@@ -237,6 +264,7 @@ class LeaseRenewalReassignmentRaceScenarioTest {
             s.id.compareAndSet(null, id);
             assertEquals(s.id.get(), id);
             s.threads.add(Thread.currentThread());
+            if (!heartbeat && mode == Mode.REVOKED_BEFORE_START) revoke(run);
             s.entered.countDown();
             s.entered.await();
             if (mode == Mode.SHARED) {
@@ -263,6 +291,8 @@ class LeaseRenewalReassignmentRaceScenarioTest {
         private boolean transferFirst() {
             return switch (mode) {
                 case TRANSFER, REVOCATION, LATE_RENEWAL, BOTH_ACTIVE, RESTORED, RESTORED_EVENT,
+                     REVOKED_BEFORE_START, REVOKED_AFTER_FINISH, INVALIDATED_AFTER_FINISH,
+                     COMPETING_START, COMPETING_START_WITH_INVALIDATION,
                      OLD_LEASE_STILL_ACTIVE, TRANSIENT_RESTORE, INVALID_FINAL, NO_RELEASE, SAME_WORKER,
                      REUSED_GRANT, MISSING_B_LEASE, CHANGED_B_LEASE -> true;
                 default -> false;
@@ -315,15 +345,24 @@ class LeaseRenewalReassignmentRaceScenarioTest {
             var owner = s.stored.activeClaim().orElseThrow();
             var finish = transfer ? state(owner, INVALID) : s.stored;
             if (mode == Mode.BOTH_ACTIVE) finish = state(owner, ORIGINAL);
-            if (mode == Mode.NO_RELEASE || mode == Mode.REVOCATION) finish = s.stored;
+            switch (mode) {
+                case NO_RELEASE, REVOCATION, REVOKED_BEFORE_START, REVOKED_AFTER_FINISH, INVALIDATED_AFTER_FINISH,
+                     COMPETING_START -> finish = s.stored;
+                default -> { }
+            }
+            if (mode == Mode.COMPETING_START || mode == Mode.COMPETING_START_WITH_INVALIDATION) {
+                record(boundary(run, REASSIGNMENT_STARTED, A, UUID.randomUUID(), INITIAL));
+                revoke(run);
+            }
             if (mode == Mode.REVOCATION) {
-                record(ReliabilityEvent.create(run, OWNERSHIP_REVOKED, Instant.EPOCH,
-                        Optional.of(TASK), Optional.of(A), "Old grant released"));
+                revoke(run);
                 record(observation(run, TASK_REASSIGNED, B, TRANSFERRED));
             }
             if (mode == Mode.GAP) record(observation(run, TASK_SNAPSHOT_OBSERVED, B, TRANSFERRED));
             var end = boundary(run, REASSIGNMENT_FINISHED, A, mode == Mode.WRONG_FINISH ? UUID.randomUUID() : id, finish);
             if (mode != Mode.NO_FINISH) record(end);
+            if (mode == Mode.REVOKED_AFTER_FINISH) revoke(run);
+            if (mode == Mode.INVALIDATED_AFTER_FINISH) record(observation(run, TASK_SNAPSHOT_OBSERVED, A, state(B, INVALID)));
             if (mode == Mode.LATER_TRANSFER) {
                 record(observation(run, TASK_REASSIGNED, B, TRANSFERRED));
                 s.stored = TRANSFERRED;
@@ -337,6 +376,11 @@ class LeaseRenewalReassignmentRaceScenarioTest {
                         Optional.empty(), Optional.of(run.executionId())));
             }
             s.outcome.countDown();
+        }
+
+        private void revoke(ScenarioRun run) {
+            record(ReliabilityEvent.create(run, OWNERSHIP_REVOKED, Instant.EPOCH,
+                    Optional.of(TASK), Optional.of(A), "Old grant released"));
         }
 
         private ReliabilityEvent boundary(ScenarioRun run, EventType type, Claim grant, UUID id, TaskSnapshot state) {

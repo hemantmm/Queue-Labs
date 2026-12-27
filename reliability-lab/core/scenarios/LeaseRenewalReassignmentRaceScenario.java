@@ -140,7 +140,8 @@ public final class LeaseRenewalReassignmentRaceScenario {
         if (initial == null) return uncertain;
 
         boolean started = false, received = false, finished = false, decided = false;
-        boolean released = false, transferred = false, rejected = false, ambiguous = false;
+        boolean released = false, releasedByAttempt = false, competingStart = false;
+        boolean transferred = false, rejected = false, ambiguous = false;
         String renewal = null, replacementRevision = null;
         Claim b = null;
         for (var e : history.subList(3, history.size())) {
@@ -152,6 +153,7 @@ public final class LeaseRenewalReassignmentRaceScenario {
                      REASSIGNMENT_STARTED, REASSIGNMENT_FINISHED -> {
                     if (!a.equals(claim)) continue;
                     if (!request.equals(e.heartbeatRequestId())) {
+                        competingStart |= e.type() == REASSIGNMENT_STARTED;
                         ambiguous |= e.type() == HEARTBEAT_ACCEPTED || e.type() == REASSIGNMENT_FINISHED;
                         continue;
                     }
@@ -194,7 +196,11 @@ public final class LeaseRenewalReassignmentRaceScenario {
                 }
             }
             if (oldLease && lease.status() == INVALIDATED) {
+                // Any release matters for restoration checks. Only the matching finish
+                // directly attributes an invalidated lease to this attempt.
                 released = true;
+                releasedByAttempt |= started && !finished && e.type() == REASSIGNMENT_FINISHED
+                        && initial.equals(lease.revision());
                 ambiguous |= !initial.equals(lease.revision());
             }
             switch (e.type()) {
@@ -220,8 +226,11 @@ public final class LeaseRenewalReassignmentRaceScenario {
                     }
                 }
                 case OWNERSHIP_REVOKED -> {
-                    if (a.equals(claim)) released = true;
-                    else ambiguous |= claim == null || claim.equals(b);
+                    if (a.equals(claim)) {
+                        released = true;
+                        // Revocations have no request ID, so require a single open attempt.
+                        releasedByAttempt |= started && !finished && !competingStart;
+                    } else ambiguous |= claim == null || claim.equals(b);
                 }
                 case TASK_SNAPSHOT_OBSERVED -> {
                     ambiguous |= b == null
@@ -253,7 +262,7 @@ public final class LeaseRenewalReassignmentRaceScenario {
         if (b == null && !released && renewal != null && renewal.equals(revision(stored, a))) {
             return new InvariantResult(INVARIANT, PASS, "Renewal won and the original grant retained its lease.", ids);
         }
-        if (transferred && released && rejected && replacementRevision != null
+        if (transferred && releasedByAttempt && rejected && replacementRevision != null
                 && replacementRevision.equals(revision(stored, b))) {
             return new InvariantResult(INVARIANT, PASS, "Transfer won and the original grant was released.", ids);
         }
