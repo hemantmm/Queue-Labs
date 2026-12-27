@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.StringJoiner;
 import java.util.UUID;
 
+import static core.adapters.AdapterCapabilities.Capability.CANCELLATION_REASSIGNMENT_RACE;
 import static core.adapters.AdapterCapabilities.Capability.CANCELLATION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.COMPLETION_REASSIGNMENT_RACE;
@@ -124,10 +125,12 @@ public interface SystemAdapter {
 
     /**
      * Exercise one target reassignment attempt against this active lease revision
-     * while submitHeartbeat or submitCompletion runs. The UUID identifies the competing
+     * while submitHeartbeat, submitCompletion or submitCancellation runs. The UUID identifies the competing
      * request. Report REASSIGNMENT_STARTED and REASSIGNMENT_FINISHED in target order
      * with the original grant on both. Use ReliabilityEvent.heartbeat for a heartbeat
-     * or ReliabilityEvent.completion with the exact matching proposal for a completion.
+     * or ReliabilityEvent.completion with the exact competing CompletionRequest for
+     * completion or cancellation. For cancellation retain its CANCELLED proposal on
+     * both boundaries, even if ownership transfers and cancellation is rejected.
      * Observe the original active lease at start and the resulting task state at finish.
      * Confirm transfer by observing the original lease invalidated at finish or reporting
      * OWNERSHIP_REVOKED inside the attempt when release is attributable to it.
@@ -142,7 +145,8 @@ public interface SystemAdapter {
         if (lease.status() != TaskSnapshot.Lease.Status.ACTIVE) {
             throw new IllegalArgumentException("Reassignment requires an initially active lease");
         }
-        throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE, COMPLETION_REASSIGNMENT_RACE);
+        throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE, COMPLETION_REASSIGNMENT_RACE,
+                CANCELLATION_REASSIGNMENT_RACE);
     }
 
     /**
