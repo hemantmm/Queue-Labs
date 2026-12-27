@@ -20,6 +20,7 @@ import java.util.UUID;
  * the request. A snapshot on a completion outcome records the stored data after
  * handling that request, as evidence separate from the reported outcome.
  * The optional completion request links these observations to the submitted proposal.
+ * On reassignment boundaries it identifies the competing completion, without implying receipt.
  * For a dependency declaration, the event task is the downstream task.
  * Use the ScenarioRun factories at observation time. Scenario-only observations remain
  * usable in standalone histories and cannot be attributed to any execution.
@@ -126,15 +127,19 @@ public record ReliabilityEvent(
         }
         if (completionRequest.isPresent()) {
             switch (type) {
-                case COMPLETION_SUBMITTED, COMPLETION_RECEIVED, COMPLETION_ACCEPTED, COMPLETION_REJECTED -> {
-                    TaskHandle requestedTask = completionRequest.get().proposedResult().task();
-                    if (task.isPresent() && !task.get().equals(requestedTask)) {
-                        throw new IllegalArgumentException("completionRequest must belong to the event task");
+                case COMPLETION_SUBMITTED, COMPLETION_RECEIVED, COMPLETION_ACCEPTED, COMPLETION_REJECTED -> { }
+                case REASSIGNMENT_STARTED, REASSIGNMENT_FINISHED -> {
+                    if (executionId.isEmpty() || claim.isEmpty() || heartbeatRequestId.isPresent()) {
+                        throw new IllegalArgumentException("A completion race requires a run, grant and one request");
                     }
-                    task = Optional.of(requestedTask);
                 }
-                default -> throw new IllegalArgumentException("A completion request requires a completion event");
+                default -> throw new IllegalArgumentException("Unexpected completion request for " + type);
             }
+            TaskHandle requestedTask = completionRequest.get().proposedResult().task();
+            if (task.isPresent() && !task.get().equals(requestedTask)) {
+                throw new IllegalArgumentException("completionRequest must belong to the event task");
+            }
+            task = Optional.of(requestedTask);
         }
     }
 

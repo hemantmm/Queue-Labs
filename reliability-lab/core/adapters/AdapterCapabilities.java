@@ -42,6 +42,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
         HEARTBEAT_EXPIRY_RACE,
         /** Overlap submitHeartbeat with attemptReassignment and report both operations in target order. */
         HEARTBEAT_REASSIGNMENT_RACE,
+        /** Overlap submitCompletion with attemptReassignment and report both operations in target order. */
+        COMPLETION_REASSIGNMENT_RACE,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,

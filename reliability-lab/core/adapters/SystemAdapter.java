@@ -14,10 +14,12 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.UUID;
 
 import static core.adapters.AdapterCapabilities.Capability.CANCELLATION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.CLAIM_OBSERVATION;
+import static core.adapters.AdapterCapabilities.Capability.COMPLETION_REASSIGNMENT_RACE;
 import static core.adapters.AdapterCapabilities.Capability.COMPLETION_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_REASSIGNMENT_RACE;
@@ -122,22 +124,25 @@ public interface SystemAdapter {
 
     /**
      * Exercise one target reassignment attempt against this active lease revision
-     * while submitHeartbeat runs. The heartbeat UUID links the two observations.
-     * Report REASSIGNMENT_STARTED and REASSIGNMENT_FINISHED in target order via
-     * ReliabilityEvent.heartbeat, using the original grant on both. Confirm release
-     * of the old grant by observing its lease at finish or reporting OWNERSHIP_REVOKED.
+     * while submitHeartbeat or submitCompletion runs. The UUID identifies the competing
+     * request. Report REASSIGNMENT_STARTED and REASSIGNMENT_FINISHED in target order
+     * with the original grant on both. Use ReliabilityEvent.heartbeat for a heartbeat
+     * or ReliabilityEvent.completion with the exact matching proposal for a completion.
+     * Observe the original active lease at start and the resulting task state at finish.
+     * Confirm transfer by observing the original lease invalidated at finish or reporting
+     * OWNERSHIP_REVOKED inside the attempt when release is attributable to it.
      * Honor interruption and the timeout. Returning alone proves no transfer.
      */
-    default void attemptReassignment(ScenarioRun run, TaskSnapshot.Lease lease, UUID heartbeatRequestId,
+    default void attemptReassignment(ScenarioRun run, TaskSnapshot.Lease lease, UUID requestId,
                                      Duration timeout) throws InterruptedException {
         Objects.requireNonNull(run, "run");
         Objects.requireNonNull(lease, "lease");
-        Objects.requireNonNull(heartbeatRequestId, "heartbeatRequestId");
+        Objects.requireNonNull(requestId, "requestId");
         validateTimeout(timeout);
         if (lease.status() != TaskSnapshot.Lease.Status.ACTIVE) {
             throw new IllegalArgumentException("Reassignment requires an initially active lease");
         }
-        throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE);
+        throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE, COMPLETION_REASSIGNMENT_RACE);
     }
 
     /**
@@ -196,10 +201,15 @@ public interface SystemAdapter {
         throw missingOperation(EVIDENCE_COLLECTION);
     }
 
-    private RuntimeException missingOperation(Capability capability) {
-        if (capabilities().supports(capability)) {
-            return new IllegalStateException("Adapter advertises " + capability + " but inherits its default operation");
+    private RuntimeException missingOperation(Capability... operations) {
+        var declared = capabilities();
+        var alternatives = new StringJoiner(" or ");
+        for (var capability : operations) {
+            if (declared.supports(capability)) {
+                return new IllegalStateException("Adapter advertises " + capability + " but inherits its default operation");
+            }
+            alternatives.add(capability.name());
         }
-        return new UnsupportedOperationException(capability.name());
+        return new UnsupportedOperationException(alternatives.toString());
     }
 }
