@@ -58,16 +58,20 @@ public final class ConcurrentWorkerReassignmentScenario {
             if (event.belongsTo(run) && event.task().equals(Optional.of(task))) seen.putIfAbsent(event.eventId(), event);
         }
         var lease = initial.lease().orElseThrow();
+        var requestIds = List.of(UUID.randomUUID(), UUID.randomUUID());
+        for (var id : requestIds) {
+            recorder.record(ReliabilityEvent.reassignment(run, REASSIGNMENT_SUBMITTED, Instant.now(),
+                    grant, Reassignment.pending(id), Optional.empty(), "Request transfer"));
+        }
+
         var ready = new CountDownLatch(2);
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             var done = new ExecutorCompletionService<Void>(pool);
             try {
-                for (var id : List.of(UUID.randomUUID(), UUID.randomUUID())) {
+                for (var id : requestIds) {
                     done.submit(() -> {
                         ready.countDown();
                         ready.await();
-                        recorder.record(ReliabilityEvent.reassignment(run, REASSIGNMENT_SUBMITTED, Instant.now(),
-                                grant, Reassignment.pending(id), Optional.empty(), "Request transfer"));
                         adapter.attemptReassignment(run, lease, id, timeout);
                         return null;
                     });

@@ -7,6 +7,7 @@ import core.events.EventRecorder;
 import core.events.EventType;
 import core.events.ReliabilityEvent;
 import core.events.ReliabilityEvent.Reassignment;
+import core.failures.FailureInjector;
 import core.invariants.InvariantStatus;
 import core.model.*;
 import core.model.TaskSnapshot.Lease;
@@ -54,6 +55,35 @@ class ConcurrentWorkerReassignmentScenarioTest {
 
     private static Reassignment noEffect(UUID id) {
         return new Reassignment(id, NO_EFFECT, Optional.empty());
+    }
+
+    @Test
+    void bothSubmissionsAreVisibleWhenTheFirstAdapterCallStarts() throws Exception {
+        var recorder = new EventRecorder();
+        var run = ScenarioRun.start(SCENARIO.scenarioId());
+        var target = new Target(Mode.NEITHER) {
+            @Override
+            public void attemptReassignment(ScenarioRun run, Lease lease, UUID id, Duration timeout)
+                    throws InterruptedException {
+                // Inspect the live recorder before waiting for the other call or importing target history.
+                var atEntry = recorder.eventsForRun(run);
+                history.record(boundary(run, REASSIGNMENT_STARTED, ORIGINAL, Reassignment.pending(id), INITIAL));
+                assertEquals(List.of(TASK_SUBMITTED, CLAIM_ACQUIRED, REASSIGNMENT_SUBMITTED, REASSIGNMENT_SUBMITTED),
+                        atEntry.stream().map(ReliabilityEvent::type).toList());
+                assertTrue(atEntry.stream().anyMatch(e -> e.reassignment().equals(Optional.of(Reassignment.pending(id)))));
+
+                var started = runs.get(run).bothStarted;
+                started.countDown();
+                started.await();
+                history.record(boundary(run, REASSIGNMENT_FINISHED, ORIGINAL, noEffect(id), INITIAL));
+            }
+        };
+
+        SCENARIO.action().perform(run, target, recorder, FailureInjector.of(Map.of()));
+        assertEquals(List.of(REASSIGNMENT_STARTED, REASSIGNMENT_STARTED, REASSIGNMENT_FINISHED, REASSIGNMENT_FINISHED),
+                target.history.events().stream().map(ReliabilityEvent::type).toList());
+        var result = SCENARIO.evaluate(run, target.capabilities(), recorder.eventsForRun(run));
+        assertEquals(PASS, result.invariantResult().status());
     }
 
     @ParameterizedTest
@@ -263,7 +293,7 @@ class ConcurrentWorkerReassignmentScenarioTest {
         int reads;
     }
 
-    private static final class Target implements SystemAdapter {
+    private static class Target implements SystemAdapter {
         final EnumSet<Capability> operations = EnumSet.of(TASK_SUBMISSION, CLAIM_OBSERVATION, TASK_OBSERVATION,
                 CONCURRENT_REASSIGNMENT, EVIDENCE_COLLECTION);
         final Map<ScenarioRun, State> runs = new ConcurrentHashMap<>();
