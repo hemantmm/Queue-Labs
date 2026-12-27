@@ -103,12 +103,28 @@ class ConcurrentWorkerReassignmentScenarioTest {
     }
 
     @ParameterizedTest
+    @EnumSource(value = Mode.class, names = {"OWNERLESS_ORIGINAL", "OWNERLESS_REPLACEMENT"})
+    void runningTaskWithActiveLeaseRequiresAnOwnerEvenWithoutATransfer(Mode mode) throws Exception {
+        var result = new Target(mode).execute();
+        var effects = result.events().stream().filter(e -> e.type() == REASSIGNMENT_FINISHED)
+                .map(e -> e.reassignment().orElseThrow().effect()).toList();
+        boolean neither = mode == Mode.OWNERLESS_ORIGINAL;
+        assertEquals(neither ? List.of(NO_EFFECT, NO_EFFECT) : List.of(TRANSFERRED, NO_EFFECT), effects);
+        var snapshot = result.events().getLast().taskSnapshot().orElseThrow();
+        assertEquals(RUNNING, snapshot.state());
+        assertTrue(snapshot.activeClaim().isEmpty());
+        assertEquals(neither ? INITIAL.lease() : FIRST.lease(), snapshot.lease());
+        assertEquals(ACTIVE, snapshot.lease().orElseThrow().status());
+        assertEquals(FAIL, result.invariantResult().status());
+    }
+
+    @ParameterizedTest
     @EnumSource(value = Mode.class, names = {"NO_SUBMIT", "NO_CLAIM", "NO_LEASE", "NO_START", "NO_FINISH",
             "NO_RESULT", "NO_FINAL", "UNKNOWN_FINAL", "NO_FINAL_LEASE", "WRONG_START", "WRONG_FINISH",
             "WRONG_GRANT", "WRONG_REVISION", "WRONG_RUN", "MISSING_ID", "DUPLICATE_START", "DUPLICATE_FINISH",
             "SERIAL", "NO_RELEASE", "LATE_REVOKE", "WRONG_REVOKE", "UNATTRIBUTED", "SAME_GRANT", "SAME_WORKER",
             "BOTH_REPORT_SAME_GRANT", "CHANGED_LEASE", "UNEXPLAINED_OWNER", "CHANGED_ORIGINAL",
-            "CONTRADICTORY_FINISH", "NO_FINISH_SNAPSHOT", "SAME_REQUEST_TWO_RESULTS"})
+            "CONTRADICTORY_FINISH", "NO_FINISH_SNAPSHOT", "SAME_REQUEST_TWO_RESULTS", "OWNERLESS_NO_LEASE"})
     void incompleteOrAmbiguousEvidenceCannotProveConsistency(Mode mode) throws Exception {
         var target = new Target(mode);
         var result = target.execute();
@@ -220,7 +236,8 @@ class ConcurrentWorkerReassignmentScenarioTest {
     private enum Mode {
         FIRST_WINS, SECOND_WINS, NEITHER, LOSER_FIRST, REVOKE, ECHO, NOISE, DOUBLE, DOUBLE_NO_READ,
         DOUBLE_ONE_VISIBLE, RESTORED, RESTORED_EVENT, RESTORED_LEASE, TWO_ACTIVE, OLD_ACTIVE, INVALID_WINNER,
-        TERMINAL_OWNER, NO_SUBMIT, NO_CLAIM, NO_LEASE, NO_START, NO_FINISH, NO_RESULT, NO_FINAL, UNKNOWN_FINAL,
+        TERMINAL_OWNER, OWNERLESS_ORIGINAL, OWNERLESS_REPLACEMENT, OWNERLESS_NO_LEASE,
+        NO_SUBMIT, NO_CLAIM, NO_LEASE, NO_START, NO_FINISH, NO_RESULT, NO_FINAL, UNKNOWN_FINAL,
         NO_FINAL_LEASE, WRONG_START, WRONG_FINISH, WRONG_GRANT, WRONG_REVISION, WRONG_RUN, MISSING_ID,
         DUPLICATE_START, DUPLICATE_FINISH, SERIAL, NO_RELEASE, LATE_REVOKE, WRONG_REVOKE, UNATTRIBUTED,
         SAME_GRANT, SAME_WORKER, BOTH_REPORT_SAME_GRANT, CHANGED_LEASE, UNEXPLAINED_OWNER, CHANGED_ORIGINAL,
@@ -286,7 +303,9 @@ class ConcurrentWorkerReassignmentScenarioTest {
                 case NO_FINAL, DOUBLE_NO_READ -> null;
                 case NEITHER, RESTORED, RESTORED_AFTER_CONFLICT, SERIAL -> INITIAL;
                 case SECOND_WINS, DOUBLE, UNEXPLAINED_OWNER -> SECOND;
-                case RESTORED_LEASE -> new TaskSnapshot(TASK, RUNNING, Optional.empty(), Map.of(), Optional.empty(), Optional.of(BASE));
+                case RESTORED_LEASE, OWNERLESS_ORIGINAL -> new TaskSnapshot(TASK, RUNNING, Optional.empty(), Map.of(), Optional.empty(), INITIAL.lease());
+                case OWNERLESS_REPLACEMENT -> new TaskSnapshot(TASK, RUNNING, Optional.empty(), Map.of(), Optional.empty(), FIRST.lease());
+                case OWNERLESS_NO_LEASE -> new TaskSnapshot(TASK, RUNNING, Optional.empty(), Map.of(), Optional.empty());
                 case TWO_ACTIVE -> running(A, SECOND.lease().orElseThrow());
                 case OLD_ACTIVE -> running(A, BASE);
                 case INVALID_WINNER -> running(A, new Lease(A, "q", INVALIDATED));
@@ -354,7 +373,8 @@ class ConcurrentWorkerReassignmentScenarioTest {
                 var other = new Claim(new TaskHandle("other"), ORIGINAL.ownershipId(), ORIGINAL.workerId(), 0);
                 emit(boundary(run, REASSIGNMENT_FINISHED, other, noEffect(id), null));
             }
-            boolean neither = mode == Mode.NEITHER || mode == Mode.SERIAL || mode == Mode.CHANGED_ORIGINAL;
+            boolean neither = mode == Mode.NEITHER || mode == Mode.SERIAL || mode == Mode.CHANGED_ORIGINAL
+                    || mode == Mode.OWNERLESS_ORIGINAL;
             boolean both = mode == Mode.DOUBLE || mode == Mode.DOUBLE_NO_READ || mode == Mode.DOUBLE_COLLISION
                     || mode == Mode.DOUBLE_ONE_VISIBLE || mode == Mode.DOUBLE_MISSING_SNAPSHOTS || run.equals(broken.get());
             boolean wins = !neither && (both || (mode == Mode.SECOND_WINS ? !first : first));

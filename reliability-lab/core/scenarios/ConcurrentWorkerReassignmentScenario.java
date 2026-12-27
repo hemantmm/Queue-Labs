@@ -254,6 +254,10 @@ public final class ConcurrentWorkerReassignmentScenario {
                 ambiguous = true;
                 return;
             }
+            if (state.state() == RUNNING && active && owner == null) {
+                violation = "A running task has an active lease without an active owner.";
+                return;
+            }
             if (state.state() != RUNNING || owner == null) {
                 ambiguous = true;
                 return;
