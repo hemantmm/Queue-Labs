@@ -57,6 +57,8 @@ class ReassignmentLeaseExpiryRaceScenarioTest {
         EARLY_RECOVERY, CHANGED_LEASE, UNEXPLAINED_OWNER, NO_FINAL, MISSING_LEASE, UNKNOWN_FINAL,
         BOTH_NO_EFFECT, DIFFERENT_DELIVERY, EXTRA_BOUNDARY, LATE_RELEASE, UNRELATED_REVOCATION, SAME_GRANT,
         CONFLICTING_FINISH, DOUBLE_CONFLICTING_FINISH, FINAL_AFTER_TARGET_SNAPSHOT,
+        EARLY_CLAIM, EARLY_REASSIGNED, EARLY_CHECK, EARLY_CLAIM_NO_FINISH, EARLY_CHECK_NO_FINISH,
+        EARLY_WRONG_GRANT, EARLY_CHECK_CHANGED_REVISION,
         COLLISION, DOUBLE_COLLISION, DISPUTED_EXPIRY, INTERRUPT, ERROR, BLOCK_BOTH, SHARED
     }
 
@@ -94,6 +96,44 @@ class ReassignmentLeaseExpiryRaceScenarioTest {
         assertEquals(TASK_SNAPSHOT_OBSERVED, events.getLast().type());
         assertEquals(s.finalState(), events.getLast().taskSnapshot().orElseThrow());
         assertEquals(events.stream().map(ReliabilityEvent::eventId).toList(), result.invariantResult().evidenceEventIds());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Mode.class, names = {"EARLY_CLAIM", "EARLY_REASSIGNED", "EARLY_CHECK",
+            "EARLY_CLAIM_NO_FINISH", "EARLY_CHECK_NO_FINISH", "EARLY_WRONG_GRANT", "EARLY_CHECK_CHANGED_REVISION"})
+    void earlyOwnerRequiresMatchingTransferFinish(Mode mode) throws Exception {
+        var result = new Target(mode).execute();
+        var events = result.events();
+        assertEquals(Set.of(REASSIGNMENT_STARTED, LEASE_EXPIRY_CHECK_STARTED),
+                Set.of(events.get(4).type(), events.get(5).type()));
+        var early = events.get(6);
+        switch (mode) {
+            case EARLY_CHECK, EARLY_CHECK_NO_FINISH, EARLY_CHECK_CHANGED_REVISION -> {
+                assertEquals(LEASE_EXPIRY_CHECK_FINISHED, early.type());
+                assertEquals(ExpiryCheck.Effect.NO_EFFECT, early.expiryCheck().orElseThrow().effect());
+                assertEquals(B, early.taskSnapshot().orElseThrow().activeClaim().orElseThrow());
+            }
+            case EARLY_REASSIGNED -> {
+                assertEquals(TASK_REASSIGNED, early.type());
+                assertEquals(B, early.claim().orElseThrow());
+            }
+            default -> {
+                assertEquals(CLAIM_ACQUIRED, early.type());
+                assertEquals(mode == Mode.EARLY_WRONG_GRANT ? C : B, early.claim().orElseThrow());
+            }
+        }
+        assertEquals(REPLACED, events.getLast().taskSnapshot().orElseThrow());
+        if (mode == Mode.EARLY_CLAIM_NO_FINISH || mode == Mode.EARLY_CHECK_NO_FINISH) {
+            assertTrue(events.stream().noneMatch(e -> e.type() == REASSIGNMENT_FINISHED));
+            assertEquals(INCONCLUSIVE, result.invariantResult().status());
+        } else {
+            assertEquals(REASSIGNMENT_FINISHED, events.get(7).type());
+            var finish = events.get(7).reassignment().orElseThrow();
+            assertEquals(events.get(2).reassignment().orElseThrow().requestId(), finish.requestId());
+            assertEquals(B, finish.replacement().orElseThrow());
+            boolean mismatch = mode == Mode.EARLY_WRONG_GRANT || mode == Mode.EARLY_CHECK_CHANGED_REVISION;
+            assertEquals(mismatch ? INCONCLUSIVE : PASS, result.invariantResult().status());
+        }
     }
 
     @ParameterizedTest
@@ -248,6 +288,7 @@ class ReassignmentLeaseExpiryRaceScenarioTest {
 
         boolean checkFirst() {
             return mode == Mode.CHECK_FIRST || mode == Mode.DOUBLE_REVERSED
+                    || mode == Mode.EARLY_CHECK || mode == Mode.EARLY_CHECK_NO_FINISH || mode == Mode.EARLY_CHECK_CHANGED_REVISION
                     || expiryWins() && mode != Mode.TRANSFER_LOSES_FIRST;
         }
 
@@ -379,7 +420,13 @@ class ReassignmentLeaseExpiryRaceScenarioTest {
         }
 
         private void finishTransfer(ScenarioRun run, State s) {
-            if (mode == Mode.NO_TRANSFER_FINISH) return;
+            if (mode == Mode.EARLY_CLAIM || mode == Mode.EARLY_CLAIM_NO_FINISH) emit(acquired(run, B, REPLACED));
+            if (mode == Mode.EARLY_REASSIGNED || mode == Mode.EARLY_WRONG_GRANT) {
+                emit(ReliabilityEvent.create(run, mode == Mode.EARLY_REASSIGNED ? TASK_REASSIGNED : CLAIM_ACQUIRED,
+                        Instant.EPOCH, Optional.of(TASK), Optional.of(mode == Mode.EARLY_REASSIGNED ? B : C),
+                        "Grant observed before finish"));
+            }
+            if (mode == Mode.NO_TRANSFER_FINISH || mode == Mode.EARLY_CLAIM_NO_FINISH || mode == Mode.EARLY_CHECK_NO_FINISH) return;
             var effect = s.expiryWins() || mode == Mode.BOTH_NO_EFFECT ? Reassignment.Effect.NO_EFFECT
                     : mode == Mode.UNKNOWN_TRANSFER ? Reassignment.Effect.UNKNOWN : Reassignment.Effect.TRANSFERRED;
             var attempt = new Reassignment(mode == Mode.WRONG_REQUEST ? UUID.randomUUID() : s.request, effect,
@@ -417,6 +464,7 @@ class ReassignmentLeaseExpiryRaceScenarioTest {
             var snapshot = switch (s.mode) {
                 case CHECK_FIRST, BOTH_NO_EFFECT, SAME_GRANT -> INITIAL;
                 case OBSERVED_RELEASE -> state(RUNNING, B, INVALID);
+                case EARLY_CHECK_CHANGED_REVISION -> state(RUNNING, B, new Lease(B, "different", ACTIVE));
                 case CHANGED_INVALIDATION -> state(PENDING, null, new Lease(A, "other", INVALIDATED));
                 default -> s.expiryWins() || s.both() ? RELEASED : REPLACED;
             };

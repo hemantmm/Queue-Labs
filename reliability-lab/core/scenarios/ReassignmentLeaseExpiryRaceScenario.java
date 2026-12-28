@@ -156,6 +156,7 @@ public final class ReassignmentLeaseExpiryRaceScenario {
 
         if (race.ambiguous || !race.bothStarted() || race.transfer == null || race.expiry == null
                 || history.getLast().type() != TASK_SNAPSHOT_OBSERVED) return uncertain;
+        if (race.earlyOwner != null && !race.earlyOwner.equals(race.transferred)) return uncertain;
         var stored = history.getLast().taskSnapshot().orElse(null);
         if (stored == null) return uncertain;
         if (race.transferred != null && race.released && race.expiry == ExpiryCheck.Effect.NO_EFFECT
@@ -179,7 +180,7 @@ public final class ReassignmentLeaseExpiryRaceScenario {
         boolean transferStarted, checkStarted, released, expired, ambiguous;
         Reassignment transfer;
         ExpiryCheck.Effect expiry;
-        Claim transferred, recovery;
+        Claim earlyOwner, transferred, recovery;
         String replacementRevision, violation;
 
         Evidence(TaskSnapshot.Lease baseline, UUID request, UUID check) {
@@ -204,6 +205,17 @@ public final class ReassignmentLeaseExpiryRaceScenario {
 
         private Claim replacement() {
             return transferred != null ? transferred : recovery;
+        }
+
+        private void observeReplacement(Claim owner) {
+            // A transfer can become visible before its finish. Only that transfer's
+            // correlated finish can explain the early grant, never a later recovery.
+            if (bothStarted() && transfer == null && !expired) {
+                if (earlyOwner == null) earlyOwner = owner;
+                else ambiguous |= !earlyOwner.equals(owner);
+            } else {
+                ambiguous |= !owner.equals(replacement());
+            }
         }
 
         void observe(ReliabilityEvent event) {
@@ -276,8 +288,8 @@ public final class ReassignmentLeaseExpiryRaceScenario {
                         ambiguous = true;
                     } else {
                         if (expired && recovery == null && event.type() == CLAIM_ACQUIRED) recovery = claim;
-                        ambiguous |= !claim.equals(replacement())
-                                || state != null && !state.activeClaim().equals(Optional.of(claim));
+                        observeReplacement(claim);
+                        ambiguous |= state != null && !state.activeClaim().equals(Optional.of(claim));
                     }
                 }
                 case TASK_COMPLETED, EVENT_ID_COLLISION -> ambiguous = true;
@@ -303,14 +315,14 @@ public final class ReassignmentLeaseExpiryRaceScenario {
             } else if (state.state() != RUNNING) {
                 if (owner != null || active) violation = "A non-running task retained active ownership.";
                 // A transfer may release A before installing B. This gap cannot prove expiry.
-                ambiguous |= !pending(state) || !(expired || released) || replacement() != null;
+                ambiguous |= !pending(state) || !(expired || released) || replacement() != null || earlyOwner != null;
             } else if (owner == null) {
                 ambiguous = true;
             } else if (owner.ownershipId().equals(original.ownershipId())) {
                 if (expired || released || replacement() != null) violation = "The original grant remained or became active again.";
-                ambiguous |= !baseline.revision().equals(revision(state, original));
+                ambiguous |= earlyOwner != null || !baseline.revision().equals(revision(state, original));
             } else {
-                ambiguous |= !owner.equals(replacement());
+                observeReplacement(owner);
                 var current = revision(state, owner);
                 if (current == null) ambiguous |= !invalidated(state);
                 else {
