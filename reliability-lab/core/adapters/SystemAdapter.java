@@ -28,6 +28,7 @@ import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_REASSIGNMEN
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.LEASE_EXPIRY;
 import static core.adapters.AdapterCapabilities.Capability.REASSIGNMENT_REPLAY;
+import static core.adapters.AdapterCapabilities.Capability.STALE_REASSIGNMENT;
 import static core.adapters.AdapterCapabilities.Capability.TASK_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
 
@@ -126,7 +127,14 @@ public interface SystemAdapter {
     }
 
     /**
-     * Exercise one target reassignment attempt against this active lease revision.
+     * Exercise one target reassignment attempt against an initially active lease revision.
+     * For STALE_REASSIGNMENT submit that original revision even after expiry. Report
+     * the request UUID and original grant on both target boundaries, with the current
+     * stored state. Report NO_EFFECT for rejection or confirmed absence of change,
+     * TRANSFERRED for an actual transfer and UNKNOWN for an unresolved outcome.
+     * A correlated OWNERSHIP_REVOKED identifies the revoked grant and the request
+     * that revoked it. Use no delivery ID for this single probe.
+     *
      * For CONCURRENT_REASSIGNMENT the UUID identifies this attempt. Allow two calls
      * with different IDs to overlap. Use ReliabilityEvent.reassignment with the
      * supplied ID and original grant on each target start and finish. Report only
@@ -155,7 +163,7 @@ public interface SystemAdapter {
             throw new IllegalArgumentException("Reassignment requires an initially active lease");
         }
         throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE, COMPLETION_REASSIGNMENT_RACE,
-                CANCELLATION_REASSIGNMENT_RACE, CONCURRENT_REASSIGNMENT);
+                CANCELLATION_REASSIGNMENT_RACE, CONCURRENT_REASSIGNMENT, STALE_REASSIGNMENT);
     }
 
     /**

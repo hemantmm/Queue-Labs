@@ -50,6 +50,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
         CONCURRENT_REASSIGNMENT,
         /** Deliver one reassignment request twice with independently identified target observations. */
         REASSIGNMENT_REPLAY,
+        /** Submit a previously active lease after expiry and observe the target's decision. */
+        STALE_REASSIGNMENT,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,
