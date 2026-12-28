@@ -41,11 +41,18 @@ public record ReliabilityEvent(
         Optional<UUID> heartbeatRequestId,
         Optional<Reassignment> reassignment) {
     /** A finish reports this attempt's effect independently of the owner visible in its snapshot. */
-    public record Reassignment(UUID requestId, Effect effect, Optional<Claim> replacement) {
+    public record Reassignment(UUID requestId, Effect effect, Optional<Claim> replacement, Optional<UUID> deliveryId) {
         public enum Effect { UNKNOWN, NO_EFFECT, TRANSFERRED }
+
+        public Reassignment(UUID requestId, Effect effect, Optional<Claim> replacement) {
+            this(requestId, effect, replacement, Optional.empty());
+        }
 
         public Reassignment {
             Objects.requireNonNull(requestId, "requestId");
+            if (Objects.requireNonNull(deliveryId, "deliveryId").filter(requestId::equals).isPresent()) {
+                throw new IllegalArgumentException("Delivery and logical request IDs must differ");
+            }
             Objects.requireNonNull(effect, "effect");
             Objects.requireNonNull(replacement, "replacement");
             if ((effect == Effect.TRANSFERRED) != replacement.isPresent()) {
@@ -55,6 +62,10 @@ public record ReliabilityEvent(
 
         public static Reassignment pending(UUID requestId) {
             return new Reassignment(requestId, Effect.UNKNOWN, Optional.empty());
+        }
+
+        public static Reassignment pending(UUID requestId, UUID deliveryId) {
+            return new Reassignment(requestId, Effect.UNKNOWN, Optional.empty(), Optional.of(deliveryId));
         }
     }
 

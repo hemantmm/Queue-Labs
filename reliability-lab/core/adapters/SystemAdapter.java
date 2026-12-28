@@ -27,6 +27,7 @@ import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_REASSIGNMENT_RACE;
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.LEASE_EXPIRY;
+import static core.adapters.AdapterCapabilities.Capability.REASSIGNMENT_REPLAY;
 import static core.adapters.AdapterCapabilities.Capability.TASK_OBSERVATION;
 import static core.adapters.AdapterCapabilities.Capability.TASK_SUBMISSION;
 
@@ -155,6 +156,31 @@ public interface SystemAdapter {
         }
         throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE, COMPLETION_REASSIGNMENT_RACE,
                 CANCELLATION_REASSIGNMENT_RACE, CONCURRENT_REASSIGNMENT);
+    }
+
+    /**
+     * Deliver the same original lease and logical request again, even after transfer.
+     * The delivery ID is for tracing only. Keep the request ID as the target's
+     * idempotency key. Report both IDs and the original claim on each target start,
+     * optional revocation and finish. Snapshots show the actual owner at each boundary.
+     * Confirm release of the previous grant by revocation or its invalidated lease.
+     * A confirmed cached reply with no new transfer has NO_EFFECT. Report UNKNOWN
+     * if the effect cannot be attributed. Honor the timeout and interruption.
+     */
+    default void attemptReassignment(ScenarioRun run, TaskSnapshot.Lease original, UUID requestId,
+                                     UUID deliveryId, Duration timeout) throws InterruptedException {
+        Objects.requireNonNull(run, "run");
+        Objects.requireNonNull(original, "original");
+        Objects.requireNonNull(requestId, "requestId");
+        Objects.requireNonNull(deliveryId, "deliveryId");
+        if (requestId.equals(deliveryId)) {
+            throw new IllegalArgumentException("Delivery and logical request IDs must differ");
+        }
+        validateTimeout(timeout);
+        if (original.status() != TaskSnapshot.Lease.Status.ACTIVE) {
+            throw new IllegalArgumentException("Reassignment requires an initially active lease");
+        }
+        throw missingOperation(REASSIGNMENT_REPLAY);
     }
 
     /**

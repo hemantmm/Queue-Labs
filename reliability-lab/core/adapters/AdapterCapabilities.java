@@ -48,6 +48,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
         CANCELLATION_REASSIGNMENT_RACE,
         /** Overlap two independently identified reassignment attempts against one active lease. */
         CONCURRENT_REASSIGNMENT,
+        /** Deliver one reassignment request twice with independently identified target observations. */
+        REASSIGNMENT_REPLAY,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,

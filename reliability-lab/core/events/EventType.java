@@ -13,7 +13,7 @@ public enum EventType {
     TASK_REASSIGNED,
     /** The lab issued one independently identified reassignment request. */
     REASSIGNMENT_SUBMITTED,
-    /** Target began a reassignment attempt against the original grant and lease in the snapshot. */
+    /** Target began an attempt against the original grant. A replay may observe a new owner at start. */
     REASSIGNMENT_STARTED,
     /**
      * Target finished the attempt, including when ownership stayed unchanged. The event
