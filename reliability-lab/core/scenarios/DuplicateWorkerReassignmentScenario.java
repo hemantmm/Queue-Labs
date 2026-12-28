@@ -137,7 +137,7 @@ public final class DuplicateWorkerReassignmentScenario {
     private static final class Evidence {
         final Claim original;
         Claim transferred;
-        boolean ambiguous, replaced;
+        boolean ambiguous, replacementConfirmed;
         String violation;
 
         Evidence(Claim original) { this.original = original; }
@@ -150,6 +150,7 @@ public final class DuplicateWorkerReassignmentScenario {
             }
             var after = events.getLast().taskSnapshot().orElseThrow();
             boolean started = false, revoked = false, finished = false;
+            boolean confirmsTransfer = false;
             for (var event : events.subList(0, events.size() - 1)) {
                 var state = event.taskSnapshot().orElse(null);
                 switch (event.type()) {
@@ -170,7 +171,7 @@ public final class DuplicateWorkerReassignmentScenario {
                         } else {
                             ambiguous |= !started || finished;
                             finished = true;
-                            checkEffect(attempt, before, state, after, revoked);
+                            confirmsTransfer |= checkEffect(attempt, before, state, after, revoked);
                         }
                     }
                     case TASK_SNAPSHOT_OBSERVED -> ambiguous |= !sameLease(before, state) && !sameLease(after, state);
@@ -185,28 +186,31 @@ public final class DuplicateWorkerReassignmentScenario {
                 observeState(state);
             }
             observeState(after);
+            // Only observations after this independent read can establish restoration.
+            replacementConfirmed |= confirmsTransfer;
             ambiguous |= !started || !finished;
             return after;
         }
 
         // Check every finish so a later disputed decision cannot erase an observed transfer.
-        private void checkEffect(Reassignment finish, TaskSnapshot before, TaskSnapshot result,
-                                 TaskSnapshot after, boolean revoked) {
+        private boolean checkEffect(Reassignment finish, TaskSnapshot before, TaskSnapshot result,
+                                    TaskSnapshot after, boolean revoked) {
             if (finish.effect() == Reassignment.Effect.UNKNOWN) {
                 ambiguous = true;
-                return;
+                return false;
             }
             if (finish.effect() == Reassignment.Effect.NO_EFFECT) {
                 ambiguous |= revoked || !sameLease(before, result) || !sameLease(before, after);
-                return;
+                return false;
             }
             var next = finish.replacement().orElseThrow();
             if (result == null || result.state() != RUNNING || !result.activeClaim().equals(Optional.of(next))
                     || next.ownershipId().equals(original.ownershipId())) {
                 ambiguous = true;
-                return;
+                return false;
             }
             boolean confirmed = revision(after, next) != null;
+            // A finish can independently show a second active grant even when the final read is missing.
             if (confirmed || revision(result, next) != null) {
                 if (transferred != null && !transferred.ownershipId().equals(next.ownershipId())) {
                     violation = "The same request established two distinct replacement grants.";
@@ -221,11 +225,16 @@ public final class DuplicateWorkerReassignmentScenario {
                     && l.revision().equals(previous.revision())).isPresent());
             ambiguous |= !confirmed || !released;
             if (result.lease().filter(l -> l.status() == ACTIVE).isPresent()) ambiguous |= !sameLease(result, after);
+            return confirmed;
         }
 
         private void observeOwner(Claim owner) {
-            if (!owner.ownershipId().equals(original.ownershipId())) replaced = true;
-            else if (replaced) violation = "The original grant became active after replacement.";
+            if (owner.ownershipId().equals(original.ownershipId())) {
+                if (replacementConfirmed) violation = "The original grant became active after replacement.";
+                else if (transferred != null) ambiguous = true;
+            } else if (!owner.equals(transferred)) {
+                ambiguous = true;
+            }
         }
 
         private void observeState(TaskSnapshot state) {

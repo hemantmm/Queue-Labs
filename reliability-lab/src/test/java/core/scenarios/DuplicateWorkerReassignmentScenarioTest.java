@@ -85,6 +85,26 @@ class DuplicateWorkerReassignmentScenarioTest {
     }
 
     @ParameterizedTest
+    @EnumSource(value = Mode.class, names = {"EXTERNAL_OWNER", "UNCONFIRMED_TRANSFER"})
+    void originalOwnerRequiresAnIndependentlyConfirmedTransferToProveRestoration(Mode mode) throws Exception {
+        var result = new Target(mode).execute();
+        var events = result.events();
+        var firstStart = events.stream().filter(e -> e.type() == REASSIGNMENT_STARTED).findFirst().orElseThrow();
+        var finishes = events.stream().filter(e -> e.type() == REASSIGNMENT_FINISHED).toList();
+        boolean external = mode == Mode.EXTERNAL_OWNER;
+        assertEquals(running(ORIGINAL, BASE), events.get(1).taskSnapshot().orElseThrow());
+        assertEquals(external ? running(A, FIRST) : running(ORIGINAL, BASE), firstStart.taskSnapshot().orElseThrow());
+        assertEquals(List.of(external ? NO_EFFECT : TRANSFERRED, NO_EFFECT),
+                finishes.stream().map(e -> e.reassignment().orElseThrow().effect()).toList());
+        assertEquals(external ? Optional.empty() : Optional.of(A),
+                finishes.getFirst().reassignment().orElseThrow().replacement());
+        assertEquals(running(A, FIRST), finishes.getFirst().taskSnapshot().orElseThrow());
+        assertEquals(List.of(running(ORIGINAL, BASE), running(ORIGINAL, BASE)), events.stream()
+                .filter(e -> e.type() == TASK_SNAPSHOT_OBSERVED).map(e -> e.taskSnapshot().orElseThrow()).toList());
+        assertEquals(INCONCLUSIVE, result.invariantResult().status());
+    }
+
+    @ParameterizedTest
     @EnumSource(value = Mode.class, names = {"DOUBLE", "RESTORED", "MISMATCH", "OWNERLESS", "INVALID",
             "TERMINAL_OWNER", "DOUBLE_NO_READ", "RESTORED_NO_DECISION", "RESTORED_AT_START", "DOUBLE_EXTRA_DECISION"})
     void failsForIndependentOwnershipViolations(Mode mode) throws Exception {
@@ -207,6 +227,7 @@ class DuplicateWorkerReassignmentScenarioTest {
     }
 
     enum Mode {
+        EXTERNAL_OWNER, UNCONFIRMED_TRANSFER,
         CACHED, REJECTED, LATE, NEITHER, ECHO, REVOKE, NOISE, DOUBLE, DOUBLE_EXTRA_DECISION, RESTORED, RESTORED_AT_START, MISMATCH, OWNERLESS, INVALID,
         TERMINAL_OWNER, DOUBLE_NO_READ, RESTORED_NO_DECISION, NO_SUBMIT, NO_CLAIM, NO_BASE, NO_FIRST_READ, NO_FINAL,
         NO_LEASE, NO_START, NO_FINISH, NO_SNAPSHOT, NO_RELEASE, MISSING_DELIVERY, WRONG_ID, WRONG_DELIVERY,
@@ -301,6 +322,7 @@ class DuplicateWorkerReassignmentScenarioTest {
 
             var prior = s.current;
             var initial = running(prior.grant(), prior);
+            if (!replay && mode == Mode.EXTERNAL_OWNER) initial = running(A, FIRST);
             var trace = replay && mode == Mode.REUSED_DELIVERY ? s.deliveries.getFirst() : delivery;
             var pending = Reassignment.pending(request, trace);
             var start = startFor(run, replay && mode == Mode.MISSING_START_ID ? Reassignment.pending(request) : pending,
@@ -316,7 +338,8 @@ class DuplicateWorkerReassignmentScenarioTest {
 
             boolean twice = mode == Mode.DOUBLE || mode == Mode.DOUBLE_COLLISION || mode == Mode.DOUBLE_NO_READ
                     || mode == Mode.DOUBLE_EXTRA_DECISION || run.equals(broken.get());
-            boolean transfer = mode != Mode.NEITHER && (mode == Mode.LATE ? replay : !replay || twice);
+            boolean transfer = mode != Mode.NEITHER && mode != Mode.EXTERNAL_OWNER
+                    && (mode == Mode.LATE ? replay : !replay || twice);
             boolean cached = mode == Mode.CACHED && replay;
             if (transfer || cached) s.acceptances++;
             if (transfer) {
@@ -332,6 +355,10 @@ class DuplicateWorkerReassignmentScenarioTest {
             }
             var effect = new Reassignment(request, transfer ? TRANSFERRED : NO_EFFECT,
                     transfer ? Optional.of(s.current.grant()) : Optional.empty(), Optional.of(trace));
+            if (!replay && (mode == Mode.EXTERNAL_OWNER || mode == Mode.UNCONFIRMED_TRANSFER)) {
+                result = running(A, FIRST);
+                s.current = BASE;
+            }
             if (replay) {
                 switch (mode) {
                     case WRONG_ID -> effect = new Reassignment(UUID.randomUUID(), NO_EFFECT, Optional.empty(), Optional.of(delivery));
