@@ -52,6 +52,8 @@ public record AdapterCapabilities(Set<Capability> supported) {
         REASSIGNMENT_REPLAY,
         /** Submit a previously active lease after expiry and observe the target's decision. */
         STALE_REASSIGNMENT,
+        /** Overlap attemptReassignment and checkLeaseExpiry against the same lease revision. */
+        REASSIGNMENT_EXPIRY_RACE,
 
         /** Exercise stale completions and observe receipt and disposition. */
         OWNERSHIP_FENCING,

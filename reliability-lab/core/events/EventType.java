@@ -34,11 +34,13 @@ public enum EventType {
     HEARTBEAT_ACCEPTED,
     /** The execution system explicitly rejected the heartbeat. */
     HEARTBEAT_REJECTED,
+    /** The lab requested a check of one active lease revision. */
+    LEASE_EXPIRY_CHECK_SUBMITTED,
     /** Target began checking expiry of the claim's active lease revision shown in the snapshot. */
     LEASE_EXPIRY_CHECK_STARTED,
     /**
      * Target finished that check. The snapshot shows the surviving active lease or
-     * the invalidated revision on the checked grant, before any reassignment.
+     * the invalidated revision on the checked grant. A losing check may observe a new owner.
      */
     LEASE_EXPIRY_CHECK_FINISHED,
     TASK_COMPLETED,

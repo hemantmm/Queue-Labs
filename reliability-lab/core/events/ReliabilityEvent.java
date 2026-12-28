@@ -39,7 +39,22 @@ public record ReliabilityEvent(
         Optional<UUID> executionId,
         Optional<SubmissionEvidence> submission,
         Optional<UUID> heartbeatRequestId,
-        Optional<Reassignment> reassignment) {
+        Optional<Reassignment> reassignment,
+        Optional<ExpiryCheck> expiryCheck) {
+    /** Effect of this check, separate from the lease state visible at finish. */
+    public record ExpiryCheck(UUID checkId, Effect effect) {
+        public enum Effect {
+            UNKNOWN, NO_EFFECT, EXPIRED,
+            /** This check expired the lease and the target confirmed eligibility for recovery. */
+            EXPIRED_RECOVERABLE
+        }
+
+        public ExpiryCheck {
+            Objects.requireNonNull(checkId, "checkId");
+            Objects.requireNonNull(effect, "effect");
+        }
+    }
+
     /** A finish reports this attempt's effect independently of the owner visible in its snapshot. */
     public record Reassignment(UUID requestId, Effect effect, Optional<Claim> replacement, Optional<UUID> deliveryId) {
         public enum Effect { UNKNOWN, NO_EFFECT, TRANSFERRED }
@@ -106,6 +121,24 @@ public record ReliabilityEvent(
         Objects.requireNonNull(submission, "submission");
         Objects.requireNonNull(heartbeatRequestId, "heartbeatRequestId");
         Objects.requireNonNull(reassignment, "reassignment");
+        Objects.requireNonNull(expiryCheck, "expiryCheck");
+        if (type == EventType.LEASE_EXPIRY_CHECK_SUBMITTED && expiryCheck.isEmpty()) {
+            throw new IllegalArgumentException("Expiry submission requires a check ID");
+        }
+        if (expiryCheck.isPresent()) {
+            if (executionId.isEmpty() || claim.isEmpty()) {
+                throw new IllegalArgumentException("Expiry check requires a run and original grant");
+            }
+            switch (type) {
+                case LEASE_EXPIRY_CHECK_SUBMITTED, LEASE_EXPIRY_CHECK_STARTED -> {
+                    if (expiryCheck.get().effect() != ExpiryCheck.Effect.UNKNOWN) {
+                        throw new IllegalArgumentException("Only a finish can report the expiry effect");
+                    }
+                }
+                case LEASE_EXPIRY_CHECK_FINISHED -> { }
+                default -> throw new IllegalArgumentException("Unexpected expiry evidence for " + type);
+            }
+        }
         if (type == EventType.REASSIGNMENT_SUBMITTED && reassignment.isEmpty()) {
             throw new IllegalArgumentException("Reassignment submission requires a request ID");
         }
@@ -199,6 +232,23 @@ public record ReliabilityEvent(
     public boolean belongsTo(ScenarioRun run) {
         Objects.requireNonNull(run, "run");
         return scenarioId.equals(run.scenarioId()) && run.executionId().equals(executionId.orElse(null));
+    }
+
+    public ReliabilityEvent(UUID eventId, String scenarioId, EventType type, Instant timestamp,
+                            Optional<TaskHandle> task, Optional<Claim> claim, String detail,
+                            Optional<TaskSnapshot> taskSnapshot, Optional<CompletionRequest> completionRequest,
+                            Optional<TaskDependency> dependency, Optional<UUID> executionId,
+                            Optional<SubmissionEvidence> submission, Optional<UUID> heartbeatRequestId,
+                            Optional<Reassignment> reassignment) {
+        this(eventId, scenarioId, type, timestamp, task, claim, detail, taskSnapshot, completionRequest,
+                dependency, executionId, submission, heartbeatRequestId, reassignment, Optional.empty());
+    }
+
+    public static ReliabilityEvent expiryCheck(ScenarioRun run, EventType type, Instant timestamp, Claim original,
+                                               ExpiryCheck check, Optional<TaskSnapshot> snapshot, String detail) {
+        return new ReliabilityEvent(UUID.randomUUID(), run.scenarioId(), type, timestamp, Optional.empty(),
+                Optional.of(original), detail, snapshot, Optional.empty(), Optional.empty(), Optional.of(run.executionId()),
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.of(check));
     }
 
     /** Retain the original constructor for heartbeat and terminal-operation races. */

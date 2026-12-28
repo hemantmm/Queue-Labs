@@ -27,6 +27,7 @@ import static core.adapters.AdapterCapabilities.Capability.EVIDENCE_COLLECTION;
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_REASSIGNMENT_RACE;
 import static core.adapters.AdapterCapabilities.Capability.HEARTBEAT_SUBMISSION;
 import static core.adapters.AdapterCapabilities.Capability.LEASE_EXPIRY;
+import static core.adapters.AdapterCapabilities.Capability.REASSIGNMENT_EXPIRY_RACE;
 import static core.adapters.AdapterCapabilities.Capability.REASSIGNMENT_REPLAY;
 import static core.adapters.AdapterCapabilities.Capability.STALE_REASSIGNMENT;
 import static core.adapters.AdapterCapabilities.Capability.TASK_OBSERVATION;
@@ -111,6 +112,27 @@ public interface SystemAdapter {
     }
 
     /**
+     * Initiate one target expiry check of this exact revision, allowing a concurrent
+     * reassignment. Honor interruption and the positive timeout. Publish the check's
+     * actual start and finish in target order via ReliabilityEvent.expiryCheck,
+     * with the supplied check ID and original grant. At start observe the active
+     * revision. At expiry observe its invalidation before any recovery. Report
+     * NO_EFFECT if this check merely observed a release by another operation.
+     * A timeout or method return alone establishes no outcome.
+     */
+    default void checkLeaseExpiry(ScenarioRun run, TaskSnapshot.Lease lease, UUID checkId,
+                                  Duration timeout) throws InterruptedException {
+        Objects.requireNonNull(run, "run");
+        Objects.requireNonNull(lease, "lease");
+        Objects.requireNonNull(checkId, "checkId");
+        validateTimeout(timeout);
+        if (lease.status() != TaskSnapshot.Lease.Status.ACTIVE) {
+            throw new IllegalArgumentException("Expiry check requires an initially active lease");
+        }
+        throw missingOperation(REASSIGNMENT_EXPIRY_RACE);
+    }
+
+    /**
      * Deliver one explicit heartbeat under this grant, even after expiry, without
      * restarting automatic heartbeats. Wait up to timeout for processing. Publish
      * HEARTBEAT_RECEIVED and HEARTBEAT_ACCEPTED or HEARTBEAT_REJECTED only when
@@ -135,8 +157,9 @@ public interface SystemAdapter {
      * A correlated OWNERSHIP_REVOKED identifies the revoked grant and the request
      * that revoked it. Use no delivery ID for this single probe.
      *
-     * For CONCURRENT_REASSIGNMENT the UUID identifies this attempt. Allow two calls
-     * with different IDs to overlap. Use ReliabilityEvent.reassignment with the
+     * For CONCURRENT_REASSIGNMENT and REASSIGNMENT_EXPIRY_RACE the UUID identifies
+     * this attempt. Allow overlap with the other attempt or expiry check.
+     * Use ReliabilityEvent.reassignment with the
      * supplied ID and original grant on each target start and finish. Report only
      * the grant actually established by that call as its effect. A rejected call
      * may observe the winner's grant in its snapshot. Report UNKNOWN if attribution
@@ -163,7 +186,7 @@ public interface SystemAdapter {
             throw new IllegalArgumentException("Reassignment requires an initially active lease");
         }
         throw missingOperation(HEARTBEAT_REASSIGNMENT_RACE, COMPLETION_REASSIGNMENT_RACE,
-                CANCELLATION_REASSIGNMENT_RACE, CONCURRENT_REASSIGNMENT, STALE_REASSIGNMENT);
+                CANCELLATION_REASSIGNMENT_RACE, CONCURRENT_REASSIGNMENT, STALE_REASSIGNMENT, REASSIGNMENT_EXPIRY_RACE);
     }
 
     /**
